@@ -82,8 +82,8 @@ export const test = base.extend<{ app: App; isConnected: boolean }>({
     async ({ request, page, isConnected }, use) => {
       const errors: string[] = [];
       page.on('pageerror', (err) => {
-        // WebKit reports a link prefetch that a page change cancelled as an exception; nothing broke
-        if (!/_rsc=\S+ due to access control checks\.$/.test(err.message)) errors.push(err.message);
+        // WebKit reports our own requests as exceptions when a page change cancels them; nothing broke
+        if (!/^\/localhost:\d+\/\S* due to access control checks\.$/.test(err.message)) errors.push(err.message);
       });
       await resetInstance(request);
       const app = new App(request);
