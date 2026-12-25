@@ -6,7 +6,7 @@ An agent runs on a machine whose public IP should appear in DNS and reports that
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AGENT_TOKEN` | required | Token from Settings → Remote Agents |
+| `AGENT_TOKEN` | required | Token from the Remote agents page → Add agent |
 | `PULSEDNS_URL` | `http://localhost:3000` | PulseDNS address |
 | `IP_MODE` | `ipv4` | `ipv4`, `ipv6` or `dual` |
 | `CHECK_IPV6` | `false` | Older setting. `true` means `IP_MODE=ipv6` when `IP_MODE` is not set |
@@ -18,6 +18,12 @@ Dual-stack example:
 ```bash
 IP_MODE=dual AGENT_TOKEN="pulse_..." PULSEDNS_URL="https://ddns.example.com" ./scripts/pulsedns-agent.sh
 ```
+
+## Status in the dashboard
+
+The Remote agents page shows the last address of each family and whether the agent still reports. PulseDNS expects a report at least as often as the agent's fastest active job runs. An agent is offline after missing three of those, and never sooner than 15 minutes. The Overview warns when an active job relies on an offline agent.
+
+The token is shown once, when the agent is created. If it is lost, revoke the agent and add a new one.
 
 ## Exit codes
 

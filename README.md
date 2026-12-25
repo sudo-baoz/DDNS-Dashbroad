@@ -1,4 +1,4 @@
-# PulseDNS — Production-Ready DDNS Management Dashboard
+# PulseDNS
 
 <p align="center">
   <a href="https://github.com/sudo-baoz/DDNS-Dashbroad/actions/workflows/ci.yml"><img src="https://github.com/sudo-baoz/DDNS-Dashbroad/actions/workflows/ci.yml/badge.svg" alt="CI/CD Pipeline" /></a>
@@ -6,149 +6,158 @@
   <a href="https://github.com/sudo-baoz/DDNS-Dashbroad/pkgs/container/ddns-dashbroad"><img src="https://img.shields.io/badge/GHCR-Docker%20Image-blue?logo=docker" alt="GHCR Docker Image" /></a>
 </p>
 
+**PulseDNS keeps your domain pointing home.** When your internet provider changes your address, it updates your Cloudflare DNS records, and shows you what happened. It is self-hosted, runs in one container, and also covers machines on other networks.
+
 <p align="center">
-  <img src="screenshots/dashboard_1440px.png" alt="PulseDNS Operational Dashboard" width="850" />
+  <img src="screenshots/dashboard_1440px.png" alt="PulseDNS overview: health, key figures, the path from each address to its DNS records, and the public address" width="900" />
 </p>
 
-**PulseDNS** is a modern, self-hosted Dynamic DNS (DDNS) management platform designed for homelabs, Linux VPS instances, and enterprise edge infrastructure. Built with Next.js 14 App Router, TypeScript, Tailwind CSS, and Prisma ORM, it features seamless **Cloudflare DNS v4** integration, an autonomous background scheduler, and a secure Remote Agent architecture.
+<p align="center"><sub>All screenshots show invented demonstration data.</sub></p>
 
----
+## What it does
 
-## Key Highlights
+- **Updates Cloudflare records** (A and AAAA) when an address changes, and makes no write request when it does not. Records changed elsewhere are noticed and restored.
+- **Runs without a browser.** The scheduler works in the server; closing the dashboard changes nothing.
+- **Covers other networks.** A small agent on a remote machine reports its own IPv4 and IPv6 address.
+- **Says what is wrong.** One overall state, every cause under it, and a link to where it can be fixed.
+- **Reports to Discord**, with quiet hours, a cooldown, digests and a delivery history.
+- **Protects credentials.** Provider tokens are encrypted with AES-256-GCM, agent tokens are stored as SHA-256 hashes, and changes require a trusted origin.
 
-- **Real Cloudflare Integration**: Powered by official Cloudflare v4 REST APIs using scoped least-privilege tokens (`Zone:Read`, `DNS:Edit`).
-- **Autonomous DDNS Engine**: Operates continuously in the background even when browser tabs are closed. Checks IP changes and avoids unnecessary DNS API calls when your IP is unchanged.
-- **Dual Source Modes**:
-  - **Mode 1 — Server Outbound IP**: Dashboard worker automatically detects its own public IPv4 and IPv6 via redundant fallback mirrors (`ipify`, `icanhazip`, `ifconfig.me`).
-  - **Mode 2 — Remote Agent / Client**: Designed for VPS deployments. Home servers or routers securely report their local public IP via cryptographically hashed bearer tokens.
-- **Homelab Security & Frictionless Access**: Designed for private trusted networks (LAN / Tailscale / Reverse Proxy) with instant dashboard access—no login or registration required. Provider tokens remain strictly encrypted at rest with **AES-256-GCM**, remote agent reporting is cryptographically authenticated with SHA-256 tokens, and state changes are guarded with Origin & CSRF validation.
-- **Provider Plugin Architecture**: Clean adapter layer with Cloudflare DNS fully operational, and DuckDNS, No-IP, Dynu, Namecheap, Google Cloud DNS, AWS Route 53, and Custom Webhook adapters staged for future releases.
-- **Comprehensive Observability**: Real-time IP telemetry, Recharts update activity latency graphs, structured audit logging, and Docker container healthchecks (`/api/health`).
+There is no login. PulseDNS is made for private networks: a LAN, Tailscale, or a reverse proxy with its own authentication. Read [Security](SECURITY.md) before exposing it. Cloudflare is the only supported DNS provider today.
 
----
+## Quick start with Docker
 
-## Quick Start (Local Development)
-
-### Prerequisites
-- Node.js 18+ (tested on Node 20 & 24)
-- npm or pnpm
-
-### Installation
 ```bash
-# 1. Clone or enter directory
+git clone https://github.com/sudo-baoz/DDNS-Dashbroad.git
 cd DDNS-Dashbroad
-
-# 2. Configure environment
 cp .env.example .env
-
-# 3. Install dependencies & initialize database
-npm install
-npx prisma generate
-npm run db:migrate
-
-# 4. Start the application
-npm run dev
-```
-
-Visit [http://localhost:3000](http://localhost:3000) to immediately access your Operational Overview dashboard.
-
----
-
-## Production Docker Deployment
-
-Deploying PulseDNS in a homelab or private server with Docker Compose takes seconds:
-
-```bash
-# 1. Clone repository and copy template
-cp .env.example .env
-
-# 2. Edit .env and set your 32-byte hex encryption key:
-# openssl rand -hex 32
-ENCRYPTION_KEY="your-generated-64-character-hex-encryption-key"
-
-# 3. Launch with Docker Compose
+openssl rand -hex 32          # put the result in .env as ENCRYPTION_KEY
 docker compose up -d --build
 ```
 
-Persistent SQLite data is safely stored in `./data/pulsedns.db`.
+Open [http://localhost:3000](http://localhost:3000) and choose **Start setup**. You need a Cloudflare API token with `Zone:Read` and `DNS:Edit`.
 
----
+The database is `./data/pulsedns.db`. Keep `ENCRYPTION_KEY`: without it, stored credentials cannot be read. A prebuilt image is at `ghcr.io/sudo-baoz/ddns-dashbroad`. More in [Docker deployment](docs/DOCKER-DEPLOYMENT.md).
 
-## Visual Tour
+## A look around
+
+### Update path
+
+The overview draws how each address reaches DNS: the source, the scheduler, the provider and the records. A broken step is marked where it breaks.
 
 <p align="center">
-  <img src="screenshots/integrations_1440px.png" alt="Integrations Catalog" width="410" />
-  <img src="screenshots/activity_1440px.png" alt="Audit Logs & Activity Stream" width="410" />
+  <img src="screenshots/interactions/topology_details.png" alt="Update path with the details of one step open" width="800" />
 </p>
+
+### Records and jobs
+
 <p align="center">
-  <img src="screenshots/settings_1440px.png" alt="Settings & Remote Agents" width="410" />
-  <img src="screenshots/records_1440px.png" alt="DNS Records Management" width="410" />
+  <img src="screenshots/records_1440px.png" alt="DNS records with search, filters and bulk selection" width="430" />
+  <img src="screenshots/jobs_1440px.png" alt="DDNS jobs with source, interval, last result and next run" width="430" />
 </p>
 
----
+### Remote agents
 
-## Remote Agent Setup
+<p align="center">
+  <img src="screenshots/agents_1440px.png" alt="Remote agents with online state and last addresses" width="430" />
+  <img src="screenshots/interactions/agent_details.png" alt="Details of a remote agent" width="430" />
+</p>
 
-When PulseDNS is hosted on a VPS, configure a home server to push its IP using either reference client:
+### Analytics and activity
 
-### Bash Client
+<p align="center">
+  <img src="screenshots/analytics_1440px.png" alt="Analytics with runs, success rate and run time over seven days" width="430" />
+  <img src="screenshots/activity_1440px.png" alt="Activity log with filters" width="430" />
+</p>
+
+### Notifications
+
+<p align="center">
+  <img src="screenshots/notifications_1440px.png" alt="Discord settings with a live message preview" width="800" />
+</p>
+
+### Light theme
+
+<p align="center">
+  <img src="screenshots/light/dashboard_1440px.png" alt="Overview in the light theme" width="430" />
+  <img src="screenshots/light/analytics_1440px.png" alt="Analytics in the light theme" width="430" />
+</p>
+
+### On a phone
+
+<p align="center">
+  <img src="screenshots/dashboard_390px.png" alt="Overview on a phone" width="200" />
+  <img src="screenshots/records_390px.png" alt="DNS records on a phone" width="200" />
+  <img src="screenshots/interactions/mobile_navigation.png" alt="Navigation sheet on a phone" width="200" />
+  <img src="screenshots/light/jobs_390px.png" alt="DDNS jobs on a phone in the light theme" width="200" />
+</p>
+
+`Ctrl K` finds anything and runs commands. The eye button hides addresses before you share your screen. Every page and its rules are described in [V2 Interface](docs/UI-V2.md).
+
+## Remote agents
+
+Open **Remote agents → Add agent** to create a token, then run one of the two clients on the other machine. They behave the same.
+
 ```bash
-PULSEDNS_URL="https://ddns.example.com" \
-AGENT_TOKEN="pulse_your_secret_token" \
-./scripts/pulsedns-agent.sh
+# Bash and curl
+PULSEDNS_URL="https://ddns.example.com" AGENT_TOKEN="pulse_your_secret_token" ./scripts/pulsedns-agent.sh
+
+# Python 3, no packages
+PULSEDNS_URL="https://ddns.example.com" AGENT_TOKEN="pulse_your_secret_token" python3 ./scripts/pulsedns-agent.py
 ```
 
-### Python 3 Client (Zero Dependencies)
-```bash
-PULSEDNS_URL="https://ddns.example.com" \
-AGENT_TOKEN="pulse_your_secret_token" \
-python3 ./scripts/pulsedns-agent.py
-```
+`IP_MODE=dual` reports IPv4 and IPv6 in one run; the default is `ipv4`. To report every five minutes with cron:
 
-### Dual-Stack (IPv4 and IPv6)
-Set `IP_MODE=dual` to report both addresses in one run, so a single agent can keep an A and an AAAA record current. `IP_MODE=ipv6` reports IPv6 only; the default is `ipv4`.
-
-Both clients exit with code 0 only when no DNS update failed. The API contract, exit codes and all settings are described in [Remote Agent](docs/REMOTE-AGENT.md).
-
-### Systemd Timer / Crontab Example
-Errors go to stderr. Discard only stdout, so cron can report failures:
 ```cron
 */5 * * * * AGENT_TOKEN="pulse_your_secret_token" PULSEDNS_URL="https://ddns.example.com" /usr/local/bin/pulsedns-agent.sh >/dev/null
 ```
 
----
+Only stdout is discarded, so cron can still report errors. Settings, exit codes and the API are in [Remote Agent](docs/REMOTE-AGENT.md).
 
-## Running the Automated Test Suite
+## Development
 
-PulseDNS includes full unit, integration, and Playwright end-to-end browser test suites:
+Requires Node.js 20 or newer.
 
 ```bash
-# Run unit & integration tests (Vitest)
-npm run test
+cp .env.example .env
+npm ci
+npx prisma generate
+npm run db:migrate
+npm run dev
+```
 
-# Build the app and run the end-to-end Playwright tests across Desktop and Mobile viewports
-npx playwright install chromium
-npm run test:e2e
+### Tests
 
-# Capture responsive screenshots (1920px, 1440px, 768px, 390px, 375px)
+```bash
+npm test                       # unit and integration
+npx playwright install         # once
+npm run test:e2e               # builds, then runs the browser flows
+npm run test:ui                # navigation, overview, keyboard, themes
+npm run test:responsive        # 12 viewports
+npm run test:a11y              # axe-core
+npm run test:visual:docker     # compares with approved images, needs Docker
+npm run verify                 # everything except the last one
+```
+
+No test contacts Cloudflare, Discord or a real domain. To make the screenshots again:
+
+```bash
 npm run build && npm run screenshots
 ```
 
----
+## Documentation
 
-## Documentation Index
-
-- [CI/CD Pipeline & GitHub Actions](docs/CI-CD.md)
-- [Docker Production Deployment](docs/DOCKER-DEPLOYMENT.md)
-- [Remote Agent: Dual-Stack, API Contract & Exit Codes](docs/REMOTE-AGENT.md)
-- [Database Upgrade & Rollback](docs/DATABASE-UPGRADE.md)
-- [Bug Fix Report](docs/BUGFIX-REPORT.md)
-- [Architecture & Provider Plugins](ARCHITECTURE.md)
-- [Production Deployment Guide](DEPLOYMENT.md)
-- [Security Model & Threat Defenses](SECURITY.md)
-- [Testing & Quality Verification](TESTING.md)
-
----
+- [V2 Interface](docs/UI-V2.md) and [changelog](docs/UI-V2-CHANGELOG.md)
+- [Design System](docs/DESIGN-SYSTEM.md)
+- [Docker deployment](docs/DOCKER-DEPLOYMENT.md) and [deployment guide](DEPLOYMENT.md)
+- [Remote Agent](docs/REMOTE-AGENT.md)
+- [Database upgrade and rollback](docs/DATABASE-UPGRADE.md)
+- [Security](SECURITY.md)
+- [Architecture](ARCHITECTURE.md)
+- [Testing](TESTING.md) and [Interface Testing](docs/UI-TESTING.md)
+- [CI/CD pipeline](docs/CI-CD.md)
+- [Bug fix report](docs/BUGFIX-REPORT.md)
 
 ## License
-MIT License. Built with pride for self-hosters and network engineers.
+
+MIT

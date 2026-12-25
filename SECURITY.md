@@ -44,7 +44,7 @@ For distributed deployments where remote home servers or routers report dynamic 
 - The raw token is displayed **only once** to the user upon creation.
 - The server stores only the **SHA-256 hash** of the token in `RemoteAgent.tokenHash`.
 - When reporting to `/api/agent/update`, incoming tokens are hashed on-the-fly and compared against the database.
-- Tokens can be instantly revoked from the Settings dashboard.
+- Tokens can be instantly revoked from the Remote agents page.
 
 ---
 
