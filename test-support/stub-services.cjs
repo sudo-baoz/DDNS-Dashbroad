@@ -4,6 +4,7 @@
  * Requests reach it through reroute-fetch.cjs, so the application code runs unmodified.
  */
 const http = require('node:http');
+const { randomUUID } = require('node:crypto');
 
 const ZONE = { id: 'zone-1', name: 'example.com', status: 'active', paused: false };
 
@@ -16,6 +17,8 @@ function createStubServices() {
       records: {},
       cloudflare: null, // null = normal, 'hang' = never answer, or { status, code, message }
       failOnly: null, // restrict the Cloudflare failure to one HTTP method
+      failId: null, // or to one record
+      delayMs: 0, // answer Cloudflare requests this much later
       discord: null, // null = 204, or { status, headers, body }
       requests: [],
     });
@@ -30,7 +33,7 @@ function createStubServices() {
     send(res, status, { success: false, errors: [{ code, message }], messages: [], result: null });
 
   function cloudflare(req, res, path, body) {
-    if (state.cloudflare && (!state.failOnly || state.failOnly === req.method)) {
+    if (state.cloudflare && (!state.failOnly || state.failOnly === req.method) && (!state.failId || path.endsWith(`/${state.failId}`))) {
       if (state.cloudflare === 'hang') return;
       const { status, code, message } = state.cloudflare;
       return cfError(res, status, code, message);
@@ -44,9 +47,18 @@ function createStubServices() {
     const match = path.match(/^\/zones\/([^/]+)\/dns_records(?:\/([^/]+))?$/);
     if (!match || match[1] !== ZONE.id) return cfError(res, 404, 7003, 'Could not route to zone');
     const id = match[2];
+    if (!id && req.method === 'POST') {
+      const created = { id: `cf-${randomUUID()}`, zone_id: ZONE.id, ...body };
+      state.records[created.id] = created;
+      return ok(res, created);
+    }
     if (!id) return ok(res, Object.values(state.records));
     const record = state.records[id];
     if (!record) return cfError(res, 404, 81044, 'Record does not exist.');
+    if (req.method === 'DELETE') {
+      delete state.records[id];
+      return ok(res, { id });
+    }
     if (req.method === 'PATCH') Object.assign(record, body);
     return ok(res, record);
   }
@@ -69,7 +81,7 @@ function createStubServices() {
       if (host === 'api.cloudflare.com') {
         const apiPath = path.replace('/client/v4', '');
         state.requests.push({ service: 'cloudflare', method: req.method, path: apiPath, body });
-        return cloudflare(req, res, apiPath, body);
+        return void setTimeout(() => cloudflare(req, res, apiPath, body), state.delayMs);
       }
       if (/discord(app)?\.com$/.test(host || '')) {
         state.requests.push({ service: 'discord', method: req.method, path, body });

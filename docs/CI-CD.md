@@ -19,8 +19,8 @@ PulseDNS uses **GitHub Actions** for automated testing and **GitHub Container Re
          │                       │                        │
          ▼                       ▼                        ▼
  ┌───────────────┐       ┌───────────────┐        ┌───────────────┐
- │ Code Quality  │       │  Unit Tests   │        │   E2E Tests   │
- │ ESLint + TSC  │       │ Vitest Suite  │        │  Playwright   │
+ │ Code Quality  │       │  Unit Tests   │        │ E2E Tests and │
+ │ ESLint + TSC  │       │ Vitest Suite  │        │  Interface    │
  └───────┬───────┘       └───────┬───────┘        └───────┬───────┘
          │                       │                        │
          └───────────────────────┼────────────────────────┘
@@ -69,6 +69,14 @@ PulseDNS uses **GitHub Actions** for automated testing and **GitHub Container Re
 - **Pull Requests targeting `main`**: Runs all quality and test checks. Pull requests are **strictly forbidden** from publishing images.
 - **Merge Queue (`merge_group`)**: Validates pull request merges before updating the `main` branch.
 - **Manual Dispatch (`workflow_dispatch`)**: Allows manual execution and safe re-publishing on `main`.
+
+### Browser jobs
+| Job | Runs |
+|---|---|
+| Playwright E2E Browser Tests | Every flow on desktop and mobile Chromium, core flows on Firefox, WebKit and mobile WebKit |
+| Interface, Accessibility & Visual Regression | `test:ui`, `test:responsive`, `test:a11y` and `test:visual`, in the Playwright container that made the baselines |
+
+Publishing waits for both. The second job is not in the list of required checks of the `main` branch yet; a repository administrator can add it under Settings → Branches.
 
 ### Concurrency
 Pull request runs cancel superseded jobs automatically to save runner minutes:
@@ -134,7 +142,7 @@ A build succeeding does not guarantee the container operates properly at runtime
    - Verifies SQLite data directory permissions (`node:node`).
    - Polls `/api/health` up to 30s.
    - Validates JSON output: `{"status":"healthy","database":"connected","worker":"active"}`.
-   - Verifies root HTTP response (`HTTP 200`).
+   - Verifies root HTTP response (`HTTP 200`), every page, and the styles, scripts and fonts they load.
    - Reports a dual-stack agent address and checks that it survives a restart and container recreation.
    - Checks that the scheduler and notification worker run without a browser.
    - Upgrades a database with the original schema and checks the migrated agent addresses.
@@ -160,11 +168,20 @@ npm run test
 
 ### 3. Playwright End-to-End Tests
 ```bash
-npx playwright install chromium
+npx playwright install
 npm run test:e2e
 ```
 
-### 4. Docker Build & Smoke Test
+### 4. Interface, Accessibility & Visual Regression
+```bash
+npm run build
+npm run test:ui
+npm run test:responsive
+npm run test:a11y
+npm run test:visual:docker
+```
+
+### 5. Docker Build & Smoke Test
 ```bash
 docker build -t pulsedns:local-test .
 ./scripts/smoke-test.sh pulsedns:local-test 3055
@@ -185,6 +202,10 @@ docker build -t pulsedns:local-test .
 ### Playwright E2E Failure
 - **Error**: `Timed out 5000ms waiting for locator(...)`
 - **Resolution**: Download the `playwright-e2e-artifacts` uploaded to the failed GitHub Actions run. Review the HTML trace with `npx playwright show-trace trace.zip` to inspect screenshots and DOM snapshots at failure.
+
+### Visual Regression Failure
+- **Error**: `... pixels (ratio ...) are different`
+- **Resolution**: Download `interface-test-artifacts` and open the `-diff.png` images. Fix the code, or accept an intended change as described in [Interface Testing](UI-TESTING.md). CI never updates baselines.
 
 ### Docker Smoke Test Failure
 - **Error**: `Container failed to become healthy within 30 seconds`

@@ -1,91 +1,47 @@
+/** Colors, radii and motion are CSS variables in src/app/globals.css; this file only names them. */
+const token = (name) => `rgb(var(--${name}) / <alpha-value>)`;
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: 'class',
-  content: [
-    './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/components/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/app/**/*.{js,ts,jsx,tsx,mdx}',
-  ],
+  content: ['./src/components/**/*.{ts,tsx}', './src/app/**/*.{ts,tsx}'],
   theme: {
+    // Same widths as the defaults, in rem: a larger browser font gets the layout of a narrower window
+    screens: { sm: '40rem', md: '48rem', lg: '64rem', xl: '80rem', '2xl': '96rem' },
     extend: {
       colors: {
-        background: 'var(--background)',
-        foreground: 'var(--foreground)',
-        card: {
-          DEFAULT: 'var(--card)',
-          foreground: 'var(--card-foreground)',
-        },
-        popover: {
-          DEFAULT: 'var(--popover)',
-          foreground: 'var(--popover-foreground)',
-        },
-        primary: {
-          DEFAULT: 'var(--primary)',
-          foreground: 'var(--primary-foreground)',
-          hover: 'var(--primary-hover)',
-        },
-        secondary: {
-          DEFAULT: 'var(--secondary)',
-          foreground: 'var(--secondary-foreground)',
-        },
-        muted: {
-          DEFAULT: 'var(--muted)',
-          foreground: 'var(--muted-foreground)',
-        },
-        accent: {
-          DEFAULT: 'var(--accent)',
-          foreground: 'var(--accent-foreground)',
-        },
-        destructive: {
-          DEFAULT: 'var(--destructive)',
-          foreground: 'var(--destructive-foreground)',
-        },
-        success: {
-          DEFAULT: '#10b981',
-          foreground: '#ffffff',
-          surface: 'rgba(16, 185, 129, 0.1)',
-        },
-        warning: {
-          DEFAULT: '#f59e0b',
-          foreground: '#ffffff',
-          surface: 'rgba(245, 158, 11, 0.1)',
-        },
-        border: 'var(--border)',
-        input: 'var(--input)',
-        ring: 'var(--ring)',
-        brand: {
-          50: '#eef2ff',
-          100: '#e0e7ff',
-          200: '#c7d2fe',
-          300: '#a5b4fc',
-          400: '#818cf8',
-          500: '#6366f1',
-          600: '#4f46e5',
-          700: '#4338ca',
-          800: '#3730a3',
-          900: '#312e81',
-          950: '#1e1b4b',
-        },
-        navy: {
-          850: '#0f172a',
-          900: '#0b1120',
-          950: '#060913',
-        }
+        canvas: token('canvas'),
+        sidebar: token('sidebar'),
+        surface: token('surface'),
+        raised: token('raised'),
+        hover: token('hover'),
+        line: token('line'),
+        'line-strong': token('line-strong'),
+        control: token('control'),
+        fg: { DEFAULT: token('fg'), 2: token('fg-2'), 3: token('fg-3') },
+        primary: { DEFAULT: token('primary'), hover: token('primary-hover'), text: token('primary-text') },
+        accent: token('accent'),
+        ok: { DEFAULT: token('ok'), text: token('ok-text') },
+        warn: { DEFAULT: token('warn'), text: token('warn-text') },
+        bad: { DEFAULT: token('bad'), text: token('bad-text') },
       },
-      borderRadius: {
-        lg: 'var(--radius)',
-        md: 'calc(var(--radius) - 2px)',
-        sm: 'calc(var(--radius) - 4px)',
+      fontFamily: {
+        sans: ['var(--font-geist-sans)', 'system-ui', 'sans-serif'],
+        mono: ['var(--font-geist-mono)', 'ui-monospace', 'monospace'],
       },
-      keyframes: {
-        'pulse-subtle': {
-          '0%, 100%': { opacity: '1' },
-          '50%': { opacity: '0.6' },
-        },
+      fontSize: {
+        xs: ['0.75rem', '1.125rem'],
+        sm: ['0.8125rem', '1.25rem'],
+        base: ['0.875rem', '1.375rem'],
+        lg: ['1rem', '1.5rem'],
+        xl: ['1.25rem', '1.75rem'],
+        '2xl': ['1.625rem', '2rem'],
+        '3xl': ['1.875rem', '2.25rem'],
       },
-      animation: {
-        'pulse-subtle': 'pulse-subtle 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-      },
+      borderRadius: { sm: '6px', DEFAULT: '8px', lg: '10px', xl: '14px' },
+      boxShadow: { overlay: 'var(--shadow-overlay)' },
+      transitionDuration: { DEFAULT: '150ms' },
+      zIndex: { nav: '30', header: '40', toast: '60' },
     },
   },
   plugins: [],

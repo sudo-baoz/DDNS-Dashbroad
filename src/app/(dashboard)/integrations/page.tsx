@@ -1,339 +1,181 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import {
-  Boxes,
-  CheckCircle2,
-  AlertCircle,
-  ExternalLink,
-  ShieldCheck,
-  RefreshCw,
-  Trash2,
-  Key,
-  Lock,
-} from 'lucide-react';
-import { Modal } from '@/components/Modal';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { useToast } from '@/components/ToastProvider';
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { ChevronDown, ExternalLink, KeyRound, Plug, RefreshCw, Unplug } from 'lucide-react';
+import { api, useInvalidate, useProviders, useStats, type Provider } from '@/lib/queries';
+import { useSubmit } from '@/lib/use-submit';
+import { useUrlState } from '@/lib/use-url-state';
+import { usePrefs } from '@/components/Providers';
+import { ConnectDialog } from '@/components/forms/ConnectForm';
+import { Button } from '@/components/ui/button';
+import { PageHeader, Panel, QueryView, StatusIndicator, Time, textLink } from '@/components/ui/display';
+import { ConfirmDialog } from '@/components/ui/overlay';
+import { useToast } from '@/components/ui/toast';
 
 export default function IntegrationsPage() {
-  const [catalog, setCatalog] = useState<any[]>([]);
-  const [connectedProviders, setConnectedProviders] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  // Cloudflare Token Connect Modal
-  const [connectModalOpen, setConnectModalOpen] = useState(false);
-  const [apiToken, setApiToken] = useState('');
-  const [accountName, setAccountName] = useState('My Cloudflare Account');
-  const [isVerifying, setIsVerifying] = useState(false);
-
-  // Disconnect confirmation
-  const [disconnectTarget, setDisconnectTarget] = useState<any | null>(null);
-
+  const [params, setUrl] = useUrlState();
+  const query = useProviders();
+  const stats = useStats().data;
+  const invalidate = useInvalidate();
   const toast = useToast();
-
-  const fetchProviders = async () => {
-    try {
-      const res = await fetch('/api/providers');
-      if (res.ok) {
-        const data = await res.json();
-        setCatalog(data.catalog || []);
-        setConnectedProviders(data.connectedProviders || []);
-      }
-    } catch (err) {
-      console.error('Error fetching providers:', err);
-    } finally {
-      setLoading(false);
-    }
+  const { mask } = usePrefs();
+  const [connecting, setConnecting] = useState<{ existing?: Provider; key: number } | null>(null);
+  const [isOpen, setOpen] = useState(false);
+  const [toDisconnect, setToDisconnect] = useState<Provider | null>(null);
+  const test = useSubmit();
+  const remove = useSubmit();
+  const connect = (existing?: Provider) => {
+    setConnecting({ existing, key: Date.now() });
+    setOpen(true);
   };
-
+  const wanted = params.get('connect');
   useEffect(() => {
-    fetchProviders();
-  }, []);
+    if (!wanted) return;
+    connect();
+    setUrl({ connect: null });
+  }, [wanted, setUrl]);
 
-  const handleConnectCloudflare = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsVerifying(true);
-
-    try {
-      const res = await fetch('/api/providers/cloudflare/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          apiToken,
-          name: accountName,
-        }),
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || 'Cloudflare connected successfully!');
-        setConnectModalOpen(false);
-        setApiToken('');
-        await fetchProviders();
-      } else {
-        toast.error(data.error || 'Connection failed.');
+  const jobsOf = (p: Provider) => stats?.jobs.filter((j) => j.record.providerId === p.id) ?? [];
+  const runTest = (p: Provider) =>
+    test.submit(async () => {
+      try {
+        const result = await api(`/api/providers/${p.id}`, 'POST');
+        if (result.success) toast.success(result.message || 'The connection works.');
+        else toast.error(result.message || 'The connection test failed.');
+      } catch (err: any) {
+        toast.error(err.message);
       }
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to connect Cloudflare.');
-    } finally {
-      setIsVerifying(false);
-    }
-  };
-
-  const handleTestConnection = async (provider: any) => {
-    toast.info(`Testing connection to ${provider.name}...`);
-    try {
-      const res = await fetch(`/api/providers/${provider.id}`, { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        toast.success(data.message || 'Connection healthy.');
-        await fetchProviders();
-      } else {
-        toast.error(data.message || 'Connection test failed.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Test failed.');
-    }
-  };
-
-  const handleDisconnect = async () => {
-    if (!disconnectTarget) return;
-    try {
-      const res = await fetch(`/api/providers/${disconnectTarget.id}`, { method: 'DELETE' });
-      if (res.ok) {
-        toast.success('Provider disconnected successfully.');
-        setDisconnectTarget(null);
-        await fetchProviders();
-      } else {
-        const err = await res.json();
-        toast.error(err.error || 'Failed to disconnect provider.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Disconnection failed.');
-    }
-  };
-
-  const cloudflareConnected = connectedProviders.find((p) => p.provider === 'cloudflare');
+      await invalidate('providers');
+    });
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-          DNS Provider Integrations
-        </h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Connect your authoritative DNS providers. Tokens are encrypted using AES-256-GCM at rest.
-        </p>
-      </div>
-
-      {/* Grid of Providers */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {catalog.map((provider) => {
-          const isActiveProvider = provider.status === 'active';
-          const isConnected = isActiveProvider && !!cloudflareConnected;
-
+    <>
+      <PageHeader title="Integrations" description="Accounts that host your DNS. Credentials are encrypted before they are stored." />
+      <QueryView query={query} what="integrations">
+        {({ connectedProviders, catalog }) => {
+          const upcoming = catalog.filter((c) => c.status !== 'active');
+          const available = catalog.filter((c) => c.status === 'active' && !connectedProviders.some((p) => p.provider === c.id));
           return (
-            <div
-              key={provider.id}
-              className={`p-6 rounded-2xl border transition-all duration-200 flex flex-col justify-between ${
-                isActiveProvider
-                  ? 'bg-[#0c1322] border-slate-800 shadow-xl'
-                  : 'bg-slate-900/30 border-slate-800/40 opacity-70 cursor-not-allowed'
-              }`}
-            >
-              <div>
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h3 className="text-base font-bold text-white flex items-center gap-2">
-                      <span>{provider.name}</span>
-                      {provider.website && provider.website !== '#' && (
-                        <a
-                          href={provider.website}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-slate-500 hover:text-slate-300"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </h3>
-                  </div>
-
-                  {isActiveProvider ? (
-                    <span
-                      className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
-                        isConnected
-                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                          : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
-                      }`}
-                    >
-                      {isConnected ? 'CONNECTED' : 'AVAILABLE'}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700/60">
-                      COMING SOON
-                    </span>
-                  )}
-                </div>
-
-                <p className="text-xs text-slate-400 mt-3 leading-relaxed">
-                  {provider.description}
-                </p>
-
-                {isConnected && (
-                  <div className="mt-4 p-3 rounded-xl bg-slate-900 border border-slate-800/80 text-xs space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500">Account:</span>
-                      <span className="text-slate-200 font-medium">{cloudflareConnected.name}</span>
+            <>
+              {connectedProviders.map((p) => {
+                const meta = catalog.find((c) => c.id === p.provider);
+                const isDown = stats?.connectedProviders.find((x) => x.id === p.id)?.isDown;
+                const isUp = p.status === 'CONNECTED' && !isDown;
+                return (
+                  <section key={p.id} aria-label={p.name} className="rounded-lg border bg-surface">
+                    <div className="flex flex-wrap items-start justify-between gap-4 p-5">
+                      <div className="min-w-0">
+                        <h2 className="flex flex-wrap items-center gap-x-3 text-lg font-semibold">
+                          {meta?.name ?? p.provider}
+                          <StatusIndicator tone={isUp ? 'ok' : 'bad'}>{isUp ? 'Connected' : 'Disconnected'}</StatusIndicator>
+                        </h2>
+                        <p className="text-fg-2">{p.name}</p>
+                        {!isUp && <p className="mt-2 break-words border-l-2 border-bad pl-3 text-sm">{mask((isDown && p.status === 'CONNECTED' ? 'The provider API has stopped responding.' : p.statusMessage) || 'The last connection test failed.')}</p>}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button icon={RefreshCw} loading={test.busy} onClick={() => runTest(p)}>
+                          Test connection
+                        </Button>
+                        <Button icon={KeyRound} variant={isUp ? 'secondary' : 'primary'} onClick={() => connect(p)}>
+                          Replace token
+                        </Button>
+                        <Button icon={Unplug} variant="ghost" onClick={() => setToDisconnect(p)}>
+                          Disconnect
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500">Zones:</span>
-                      <span className="text-indigo-400 font-mono font-medium">
-                        {cloudflareConnected._count?.zones || 0} zones imported
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>Last Verified:</span>
-                      <span>
-                        {cloudflareConnected.lastVerifiedAt
-                          ? new Date(cloudflareConnected.lastVerifiedAt).toLocaleDateString()
-                          : 'Recent'}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
+                    <dl className="grid grid-cols-2 gap-px border-t bg-line md:grid-cols-4">
+                      {[
+                        ['Domains', <Link key="d" href="/domains" className="hover:underline">{p._count?.zones ?? '—'}</Link>],
+                        ['DNS records', <Link key="r" href="/records" className="hover:underline">{p._count?.records ?? '—'}</Link>],
+                        ['Related jobs', <Link key="j" href="/jobs" className="hover:underline">{stats ? jobsOf(p).length : '—'}</Link>],
+                        ['Last checked', <Time key="t" value={p.lastVerifiedAt} />],
+                      ].map(([label, value], i) => (
+                        <div key={i} className="bg-surface px-5 py-3.5 [&:nth-last-child(2)]:max-md:rounded-bl-lg md:first:rounded-bl-lg last:rounded-br-lg">
+                          <dt className="text-sm text-fg-3">{label}</dt>
+                          <dd className="text-lg font-medium tabular-nums">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                );
+              })}
 
-              {/* Action Buttons */}
-              <div className="mt-6 pt-4 border-t border-slate-800/60">
-                {isActiveProvider ? (
-                  isConnected ? (
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        onClick={() => handleTestConnection(cloudflareConnected)}
-                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>Test API</span>
-                      </button>
+              {available.length > 0 && (
+                <Panel title="Available" flush>
+                  <ul className="divide-y">
+                    {available.map((c) => (
+                      <li key={c.id} className="flex flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-5">
+                        <div className="min-w-0 max-w-[60ch]">
+                          <h3 className="font-medium">{c.name}</h3>
+                          <p className="text-fg-2">Reads your domains and updates their A and AAAA records with a scoped API token.</p>
+                          {c.website !== '#' && (
+                            <a href={c.website} target="_blank" rel="noreferrer" className={`${textLink} text-sm`}>
+                              Website <ExternalLink className="inline h-3.5 w-3.5" aria-label="(opens in a new tab)" />
+                            </a>
+                          )}
+                        </div>
+                        <Button variant="primary" icon={Plug} onClick={() => connect()}>
+                          Connect account
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </Panel>
+              )}
 
-                      <button
-                        onClick={() => setConnectModalOpen(true)}
-                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors"
-                        title="Update API Token"
-                      >
-                        <Key className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        onClick={() => setDisconnectTarget(cloudflareConnected)}
-                        className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-colors"
-                        title="Disconnect Account"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={() => setConnectModalOpen(true)}
-                      className="w-full py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/20 transition-all flex items-center justify-center gap-1.5"
-                    >
-                      <Key className="w-3.5 h-3.5" />
-                      <span>Connect Account</span>
-                    </button>
-                  )
-                ) : (
-                  <button
-                    disabled
-                    className="w-full py-2 px-4 rounded-xl bg-slate-800/40 border border-slate-800 text-slate-500 text-xs font-medium cursor-not-allowed"
-                  >
-                    Integration Inactive
-                  </button>
-                )}
-              </div>
-            </div>
+              <details className="group rounded-lg border">
+                <summary className="flex min-h-[52px] list-none items-center gap-3 rounded-lg px-4 py-3 hover:bg-hover/50 sm:px-5 [&::-webkit-details-marker]:hidden">
+                  <span className="min-w-0">
+                    <span className="font-medium">Not supported yet</span>
+                    <span className="block text-sm text-fg-3">{upcoming.length} providers are planned and cannot be connected today</span>
+                  </span>
+                  <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-fg-3 transition-transform group-open:rotate-180" aria-hidden />
+                </summary>
+                <ul className="grid gap-x-8 border-t px-4 py-2 sm:grid-cols-2 sm:px-5 lg:grid-cols-3">
+                  {upcoming.map((c) => (
+                    <li key={c.id} className="py-2">
+                      <span className="text-fg-2">{c.name}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </>
           );
-        })}
-      </div>
-
-      {/* Connect Cloudflare Modal */}
-      <Modal
-        isOpen={connectModalOpen}
-        onClose={() => setConnectModalOpen(false)}
-        title="Connect Cloudflare Account"
-        description="Provide a scoped API Token with Zone:Read and DNS:Edit permissions."
-      >
-        <form onSubmit={handleConnectCloudflare} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Account Label / Name
-            </label>
-            <input
-              type="text"
-              required
-              value={accountName}
-              onChange={(e) => setAccountName(e.target.value)}
-              placeholder="e.g. Production Cloudflare"
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Cloudflare Scoped API Token
-            </label>
-            <div className="relative">
-              <input
-                type="password"
-                required
-                value={apiToken}
-                onChange={(e) => setApiToken(e.target.value)}
-                placeholder="Paste scoped Cloudflare API token..."
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
-              />
-            </div>
-            <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-              Create an API token in your Cloudflare dashboard with Template: <em>&quot;Edit zone DNS&quot;</em>.
-              PulseDNS encrypts this token with AES-256-GCM before saving to disk.
-            </p>
-          </div>
-
-          <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-xs flex items-center gap-2">
-            <Lock className="w-4 h-4 shrink-0" />
-            <span>Zero plaintext token exposure. Keys are never transmitted back to client browsers.</span>
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={() => setConnectModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isVerifying}
-              className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50"
-            >
-              {isVerifying ? 'Verifying with Cloudflare...' : 'Verify & Connect'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Disconnect Confirmation Dialog */}
+        }}
+      </QueryView>
+      {connecting && <ConnectDialog key={connecting.key} existing={connecting.existing} isOpen={isOpen} onClose={() => setOpen(false)} />}
       <ConfirmDialog
-        isOpen={!!disconnectTarget}
-        onClose={() => setDisconnectTarget(null)}
-        onConfirm={handleDisconnect}
-        title="Disconnect Cloudflare"
-        message="Are you sure you want to disconnect this Cloudflare integration? Synced zones and DDNS jobs associated with this account will be halted."
-        confirmLabel="Disconnect"
+        isOpen={!!toDisconnect}
+        onClose={() => setToDisconnect(null)}
+        isLoading={remove.busy}
         isDestructive
+        title="Disconnect this account?"
+        confirmLabel="Disconnect"
+        message={
+          <>
+            The stored token is deleted, together with the {toDisconnect?._count?.zones ?? 0} domains, {toDisconnect?._count?.records ?? 0} records and {toDisconnect ? jobsOf(toDisconnect).length : 0} jobs that belong to{' '}
+            <strong className="font-medium text-fg">{toDisconnect?.name}</strong>, including their history. Your DNS at Cloudflare does not change.
+            <br />
+            <br />
+            To use a new token, choose “Replace token” instead. That keeps everything.
+          </>
+        }
+        onConfirm={() =>
+          toDisconnect &&
+          remove.submit(async () => {
+            try {
+              await api(`/api/providers/${toDisconnect.id}`, 'DELETE');
+              toast.success(`${toDisconnect.name} was disconnected.`);
+              setToDisconnect(null);
+            } catch (err: any) {
+              toast.error(err.message);
+            }
+            await invalidate('providers', 'zones', 'records', 'jobs');
+          })
+        }
       />
-    </div>
+    </>
   );
 }

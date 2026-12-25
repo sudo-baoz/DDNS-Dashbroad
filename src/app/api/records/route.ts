@@ -2,7 +2,20 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { decryptText } from '@/lib/crypto';
 import { getProviderAdapter } from '@/lib/providers/factory';
+import { publicProvider } from '@/lib/public-select';
 import { logAudit } from '@/lib/audit';
+import { getIpVersion } from '@/lib/ip-detector';
+import { ipVersionForRecordType } from '@/lib/job-config';
+
+export const dynamic = 'force-dynamic';
+
+/** Message for the client when an address does not fit the record type, or null when it does. */
+function contentError(type: string, content: unknown): string | null {
+  const required = ipVersionForRecordType(type);
+  if (!required) return 'Record type must be A or AAAA.';
+  if (typeof content === 'string' && getIpVersion(content) === required) return null;
+  return `${type} records need a valid ${required} address.`;
+}
 
 export async function GET(req: NextRequest) {
 
@@ -75,6 +88,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const invalid = contentError(String(type).toUpperCase(), content);
+    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+
     const zone = await prisma.dnsZone.findUnique({
       where: { id: zoneId },
       include: { provider: true },
@@ -115,7 +131,7 @@ export async function POST(req: NextRequest) {
       },
       include: {
         zone: true,
-        provider: true,
+        provider: publicProvider,
       },
     });
 
@@ -154,6 +170,9 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'DNS record not found.' }, { status: 404 });
     }
 
+    const invalid = content ? contentError(record.type, content) : null;
+    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+
     const updateData: any = {};
     if (typeof isManaged === 'boolean') updateData.isManaged = isManaged;
     if (typeof proxied === 'boolean') updateData.proxied = proxied;
@@ -172,7 +191,7 @@ export async function PATCH(req: NextRequest) {
         record.zone.zoneIdentifier,
         record.recordIdentifier,
         {
-          content: content || record.content,
+          content: content ? content.trim() : record.content,
           proxied: proxied !== undefined ? proxied : record.proxied,
           ttl: ttl !== undefined ? ttl : record.ttl,
         }

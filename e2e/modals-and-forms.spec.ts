@@ -1,42 +1,127 @@
-import { test, expect } from '@playwright/test';
-import { resetInstance } from './support/instance';
+import { expect, test, toast } from './support/instance';
 
-test.beforeEach(({ request }) => resetInstance(request));
+test.describe('Without a provider', () => {
+  test.use({ isConnected: false });
 
-test.describe('Modal & Interactive Forms Suite (Homelab Mode)', () => {
-  test('Cloudflare Connect Modal & Job Modal Interactivity', async ({ page }) => {
-    // 1. Test Cloudflare Connect Modal
+  test('a rejected token shows the reason from Cloudflare, and dialogs open and close', async ({ page }) => {
     await page.goto('/integrations');
-    await page.click('button:has-text("Connect Account")');
+    await page.getByRole('button', { name: 'Connect account' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Connect Cloudflare' });
+    await expect(dialog).toContainText('encrypted');
+    await dialog.getByLabel('Cloudflare API token').fill('invalid_token_test');
+    await dialog.getByRole('button', { name: 'Verify and connect' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('Invalid request headers');
+    await expect(dialog.getByLabel('Cloudflare API token')).toHaveValue('invalid_token_test');
 
-    // Verify modal is visible
-    await expect(page.getByRole('heading', { name: 'Connect Cloudflare Account' })).toBeVisible();
-    await expect(page.locator('text=Zero plaintext token exposure')).toBeVisible();
-
-    // Type invalid token and submit
-    await page.fill('input[placeholder*="Paste scoped Cloudflare"]', 'invalid_token_test');
-    await page.click('button:has-text("Verify & Connect")');
-
-    // Should display real Cloudflare error toast or message
-    await expect(page.locator('text=6003').or(page.locator('text=Invalid request headers')).or(page.locator('text=1000')).or(page.locator('text=Invalid API Token'))).toBeVisible({ timeout: 10000 });
-
-    // Close modal
-    await page.click('button:has-text("Cancel")');
-    await expect(page.getByRole('heading', { name: 'Connect Cloudflare Account' })).not.toBeVisible();
-
-    // 2. Test Create DDNS Job Modal
-    await page.goto('/jobs');
-    await page.locator('button:has-text("Create First Job"), button:has-text("Create DDNS Job")').first().click();
-
-    await expect(page.getByRole('heading', { name: 'Create Automated DDNS Job' })).toBeVisible();
-    await page.fill('input[placeholder*="Home Server"]', 'Interactive Test Job');
-
-    // Switch between Server IP and Remote Agent mode
-    await page.click('button:has-text("Remote Agent / Client")');
-    await page.click('button:has-text("Server Public IP")');
-
-    // Close modal with Cancel button
-    await page.click('button:has-text("Cancel")');
-    await expect(page.getByRole('heading', { name: 'Create Automated DDNS Job' })).not.toBeVisible();
+    // A valid token then works from the same dialog
+    await dialog.getByLabel('Cloudflare API token').fill('cf-test-token');
+    await dialog.getByRole('button', { name: 'Verify and connect' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('heading', { name: /Cloudflare DNS/ })).toContainText('Connected');
   });
+
+  test('UX-18: setup can be completed from start to finish', async ({ page, app }) => {
+    test.setTimeout(60_000);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Setup required' })).toBeVisible();
+    await page.getByRole('link', { name: 'Start setup' }).click();
+    await page.getByRole('button', { name: 'Start setup' }).click();
+    await page.getByLabel('Cloudflare API token').fill('cf-test-token');
+    await page.getByRole('button', { name: 'Verify and connect' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Sync your domains' })).toBeVisible();
+    await expect(page.getByText('example.com', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Next' }).click();
+
+    const record = page.getByRole('checkbox', { name: /home\.example\.com/ });
+    await expect(record).toBeVisible();
+    if (!(await record.isChecked())) await record.check();
+    const save = page.getByRole('button', { name: 'Save selection' });
+    await ((await save.isVisible()) ? save : page.getByRole('button', { name: 'Next' })).click();
+
+    await expect(page.getByRole('heading', { name: 'Create a job' })).toBeVisible();
+    await page.getByLabel('Target DNS Record').selectOption({ label: 'home.example.com (A), now 192.0.2.1' });
+    await page.getByLabel('Job Name').fill('First job');
+    await page.getByRole('button', { name: 'Create Job', exact: true }).click();
+    await expect.poll(async () => (await app.json('get', '/api/jobs')).jobs.map((j: any) => j.name)).toEqual(['First job']);
+
+    // Progress comes from what exists, so leaving and coming back continues
+    await page.goto('/onboarding?step=test');
+    await page.getByRole('button', { name: /Run/ }).first().click();
+    await expect.poll(() => app.providerContent('cf-a')).toBe('192.0.2.10');
+    await page.goto('/onboarding?step=finish');
+    await expect(page.getByText('Test an update: done')).toBeVisible();
+  });
+});
+
+test('UX-07/08/10: Escape asks before unsaved input is lost, and focus returns to the opener', async ({ page }) => {
+  await page.goto('/jobs');
+  const open = page.getByRole('button', { name: 'Create DDNS Job' });
+  await open.click();
+  const dialog = page.getByRole('dialog', { name: 'Create DDNS job' });
+  await dialog.getByLabel('Job Name').fill('Interactive test job');
+  await dialog.getByText('Remote agent', { exact: true }).click();
+  await dialog.getByText('This server', { exact: true }).click();
+
+  await page.keyboard.press('Escape');
+  await expect(dialog.getByText('Discard your changes?')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(dialog.getByLabel('Job Name')).toHaveValue('Interactive test job');
+
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await dialog.getByRole('button', { name: 'Discard' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(open).toBeFocused();
+});
+
+test('JOB-12 UX-12: a slow request cannot be submitted twice', async ({ page, app }) => {
+  await page.goto('/jobs');
+  await page.route('**/api/jobs', async (route) => {
+    if (route.request().method() === 'POST') await new Promise((r) => setTimeout(r, 700));
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Create DDNS Job' }).click();
+  await page.getByLabel('Job Name').fill('Only once');
+  const submit = page.getByRole('button', { name: 'Create Job', exact: true });
+  await submit.dblclick();
+  await expect(submit).toBeDisabled();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect((await app.json('get', '/api/jobs')).jobs).toHaveLength(1);
+});
+
+test('JOB-03/08: a job can use an agent, and its history shows each run', async ({ page, app }) => {
+  const { agent } = await app.createAgent('branch');
+  await page.goto('/jobs?new=1');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('Remote agent', { exact: true }).click();
+  await dialog.getByLabel('Agent', { exact: true }).selectOption(agent.id);
+  await dialog.getByLabel('Job Name').fill('Branch job');
+  await expect(dialog.getByTestId('job-review')).toContainText('branch');
+  await dialog.getByRole('button', { name: 'Create Job', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const [job] = (await app.json('get', '/api/jobs')).jobs;
+  expect(job).toMatchObject({ sourceMode: 'REMOTE_AGENT', remoteAgentId: agent.id });
+
+  // Without a report the job waits; it must not write anything
+  await page.getByRole('button', { name: 'Run now' }).click();
+  await expect(page.getByRole('article', { name: 'Branch job' })).toContainText('Waiting for IP');
+
+  const local = await app.createJob({ name: 'Local job', type: 'AAAA' });
+  await app.json('post', `/api/jobs/${local.id}/run`);
+  await page.reload();
+  await page.getByRole('article', { name: 'Local job' }).getByRole('button', { name: 'Execution History' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Local job' });
+  await expect(drawer).toContainText('2001:db8::10');
+  await expect(drawer.getByText('Updated', { exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(drawer).toBeHidden();
+});
+
+test('UX-11: a message can be dismissed', async ({ page, app }) => {
+  await app.createJob();
+  await page.goto('/jobs');
+  await page.getByRole('button', { name: 'Resume Job' }).click();
+  await expect(toast(page, 'Seeded job was resumed.')).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss' }).first().click();
+  await expect(page.getByTestId('toasts').getByText('Seeded job was resumed.')).toHaveCount(0);
 });

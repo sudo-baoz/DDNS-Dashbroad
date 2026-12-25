@@ -4,10 +4,10 @@ This document describes the architectural principles, data flow, provider abstra
 
 ```mermaid
 graph TD
-    Client[Web Browser / Dashboard UI] -->|HTTP / Secure Cookie| API[Next.js App Router API Routes]
+    Client[Web Browser / Dashboard UI] -->|HTTP| Guard[Origin Check]
+    Guard --> API[Next.js App Router API Routes]
     RemoteAgent[Remote Home Server / Router] -->|Bearer Token HTTP POST| AgentAPI[/api/agent/update]
     
-    API --> Auth[Authentication & Session Guard]
     API --> Engine[DDNS Automation Engine]
     AgentAPI --> Engine
 
@@ -147,3 +147,17 @@ PulseDNS utilizes Next.js server instrumentation (`src/instrumentation.ts`):
 - An in-memory timer polls due jobs every 10 seconds.
 - A heartbeat timestamp is written to `ApplicationSettings` every 15 seconds, enabling the UI to accurately reflect worker health (`ACTIVE` vs `IDLE`).
 - Graceful shutdown handles `SIGINT` and `SIGTERM` signals to terminate ongoing operations safely.
+
+---
+
+## 5. Web Interface
+
+Pages live in `src/app/(dashboard)/` and render in the browser with data from the API routes.
+
+- **Data**: every request goes through a hook in `src/lib/queries.ts` (React Query). Components that ask for the same data share one request. Live data refreshes every 20 seconds while the tab is visible.
+- **One source for health**: `/api/dashboard/stats` computes the overall state on the server with `src/lib/health.ts`. The sidebar, the header and the Overview only display it.
+- **Statistics**: `src/lib/analytics.ts` groups runs by job and period in SQLite and returns only the totals. A period over one million stored runs takes well under a second.
+- **Secrets**: rows with credentials or token hashes are read with the field lists in `src/lib/public-select.ts`. A unit test checks that no response contains a secret.
+- **State**: filters and open details are in the URL, preferences in `localStorage`. There is no other client store.
+
+See [V2 Interface](docs/UI-V2.md) and [Design System](docs/DESIGN-SYSTEM.md).

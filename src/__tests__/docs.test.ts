@@ -26,5 +26,8 @@ describe('BUG-08: documentation matches the repository', () => {
     const ci = read('.github/workflows/ci.yml');
     expect(ci).toContain('run: npm run test:unit');
     expect(ci).toContain('run: npm run test:e2e');
+    for (const suite of ['ui', 'responsive', 'a11y', 'visual']) expect(ci).toContain(`run: npm run test:${suite}`);
+    // Another browser version would draw differently from the baselines
+    expect(ci).toContain(`mcr.microsoft.com/playwright:v${JSON.parse(read('node_modules/@playwright/test/package.json')).version}-noble`);
   });
 });

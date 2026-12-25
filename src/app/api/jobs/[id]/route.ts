@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { logAudit } from '@/lib/audit';
 import { JobConfigError, jobErrorResponse, resolveJobTarget, updateJobSchema } from '@/lib/job-config';
+import { publicAgent, publicProvider } from '@/lib/public-select';
 import { notificationService } from '@/lib/notifications';
 
 export async function GET(
@@ -14,10 +15,10 @@ export async function GET(
       record: {
         include: {
           zone: true,
-          provider: true,
+          provider: publicProvider,
         },
       },
-      remoteAgent: true,
+      remoteAgent: publicAgent,
       executions: {
         take: 50,
         orderBy: { executedAt: 'desc' },

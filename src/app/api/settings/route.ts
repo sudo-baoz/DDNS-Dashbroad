@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import prisma from '@/lib/prisma';
 import { logAudit } from '@/lib/audit';
+import { isWorkerAlive } from '@/lib/health';
+import pkg from '../../../../package.json';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,14 +20,12 @@ export async function GET(req: NextRequest) {
     prisma.ddnsExecution.count(),
   ]);
 
-  const isWorkerLive = settings.workerHeartbeat
-    ? Date.now() - new Date(settings.workerHeartbeat).getTime() < 45000
-    : false;
+  const isWorkerLive = isWorkerAlive(settings.workerHeartbeat);
 
   return NextResponse.json({
     settings,
     system: {
-      version: '1.0.0',
+      version: pkg.version,
       nodeVersion: process.version,
       platform: process.platform,
       workerStatus: isWorkerLive ? 'active' : 'idle',
@@ -40,9 +41,42 @@ export async function GET(req: NextRequest) {
   });
 }
 
+const isTimezone = (value: string) => {
+  try {
+    return !!new Intl.DateTimeFormat('en-US', { timeZone: value });
+  } catch {
+    return false;
+  }
+};
+const mirrorList = (family: string) =>
+  z.string().refine(
+    (value) => {
+      const urls = value.split(',').map((u) => u.trim()).filter(Boolean);
+      return urls.length > 0 && urls.every((u) => /^https?:\/\//i.test(u) && URL.canParse(u));
+    },
+    `${family} mirrors must be a comma-separated list of http(s) URLs.`
+  );
+const seconds = (label: string, max: number) =>
+  z.coerce.number(`${label} must be a number.`).int(`${label} must be a whole number.`).max(max, `${label} cannot exceed ${max} seconds.`);
+
+// Too-small numbers are raised to the minimum below, as before
+const patchSchema = z.object({
+  dashboardName: z.string().trim().min(1, 'Dashboard name is required.').max(60, 'Dashboard name is too long.').optional(),
+  timezone: z.string().trim().refine(isTimezone, 'Unknown timezone.').optional(),
+  defaultTheme: z.string().optional(),
+  defaultInterval: seconds('Default interval', 2592000).optional(),
+  ipv4SourceUrls: mirrorList('IPv4').optional(),
+  ipv6SourceUrls: mirrorList('IPv6').optional(),
+  requestTimeoutSec: seconds('Request timeout', 60).optional(),
+  maxRetries: z.coerce.number().int().optional(),
+});
+
 export async function PATCH(req: NextRequest) {
   try {
-    const body = await req.json();
+    const parsed = patchSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues.map((i) => i.message).join(' ') }, { status: 400 });
+    }
     const {
       dashboardName,
       timezone,
@@ -52,17 +86,17 @@ export async function PATCH(req: NextRequest) {
       ipv6SourceUrls,
       requestTimeoutSec,
       maxRetries,
-    } = body;
+    } = parsed.data;
 
     const updateData: any = {};
     if (dashboardName !== undefined) updateData.dashboardName = dashboardName.trim();
     if (timezone !== undefined) updateData.timezone = timezone.trim();
     if (defaultTheme !== undefined) updateData.defaultTheme = defaultTheme;
-    if (defaultInterval !== undefined) updateData.defaultInterval = Math.max(30, parseInt(defaultInterval, 10));
+    if (defaultInterval !== undefined) updateData.defaultInterval = Math.max(30, defaultInterval);
     if (ipv4SourceUrls !== undefined) updateData.ipv4SourceUrls = ipv4SourceUrls.trim();
     if (ipv6SourceUrls !== undefined) updateData.ipv6SourceUrls = ipv6SourceUrls.trim();
-    if (requestTimeoutSec !== undefined) updateData.requestTimeoutSec = Math.max(2, parseInt(requestTimeoutSec, 10));
-    if (maxRetries !== undefined) updateData.maxRetries = Math.max(1, parseInt(maxRetries, 10));
+    if (requestTimeoutSec !== undefined) updateData.requestTimeoutSec = Math.max(2, requestTimeoutSec);
+    if (maxRetries !== undefined) updateData.maxRetries = Math.max(1, maxRetries);
 
     const updated = await prisma.applicationSettings.upsert({
       where: { id: 'default' },

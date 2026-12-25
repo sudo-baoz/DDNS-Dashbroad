@@ -1,113 +1,78 @@
-import { test, expect } from '@playwright/test';
-import { resetInstance } from './support/instance';
+import { expect, test, toast, WEBHOOK } from './support/instance';
 
-test.beforeEach(({ request }) => resetInstance(request));
+test('@critical NT-04/05/12: the webhook is checked, saved encrypted, and previewed', async ({ page, app }) => {
+  await page.goto('/notifications');
+  const preview = page.getByTestId('discord-preview');
+  for (const [event, title] of [
+    ['Public IP changed', '🌐 Public IP Changed'],
+    ['DNS update succeeded', '✅ DNS Update Succeeded'],
+    ['DNS update failed', '❌ DNS Update Failed'],
+    ['Provider connection lost', '⚠️ Cloudflare Connection Lost'],
+    ['Provider connection recovered', '🔄 Cloudflare Connection Recovered'],
+    ['Digest', '📊 PulseDNS Status Digest'],
+  ]) {
+    await page.getByLabel('Event', { exact: true }).selectOption({ label: event });
+    await expect(preview).toContainText(title);
+  }
 
-test.describe('PulseDNS Discord Webhook Notifications Suite', () => {
-  test('Complete Discord Webhook Notification Lifecycle, Preview & History UI', async ({ page }) => {
-    // 1. Navigate to Settings -> Notifications tab
-    await page.goto('/settings?tab=notifications');
-    await expect(page).toHaveURL(/tab=notifications/);
+  await page.getByLabel('Display name').fill('Homelab Monitor');
+  await expect(preview).toContainText('Homelab Monitor');
 
-    // Verify Tab is Active
-    const notifTab = page.getByRole('button', { name: 'Notifications' });
-    await expect(notifTab).toBeVisible();
+  // Only Discord may receive requests from the server
+  const url = page.getByLabel('Webhook URL');
+  await url.fill('https://evil.example/webhook');
+  await expect(page.getByRole('alert').filter({ hasText: 'Not an authorized Discord endpoint.' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send test message' })).toBeDisabled();
+  const direct = await app.request.post('/api/notifications/test', { data: { webhookUrl: 'https://evil.example/webhook' } });
+  expect(direct.ok()).toBe(false);
+  expect((await app.stub()).requests.filter((r) => r.service === 'discord')).toHaveLength(0);
 
-    // Verify Integration Card & Status
-    await expect(page.getByRole('heading', { name: 'Discord Webhook Integration' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Test Webhook' })).toBeVisible();
+  await url.fill(WEBHOOK);
+  await page.getByRole('switch', { name: 'Discord notifications' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(toast(page, 'Discord notification settings saved.')).toBeVisible();
 
-    // Verify Embed Preview Section
-    await expect(page.getByRole('heading', { name: 'Discord Embed Live Preview' })).toBeVisible();
+  await page.reload();
+  await expect(url).toHaveValue(/••••/);
+  await expect(url).not.toHaveValue(/abcdefghij/);
+  await expect(page.getByLabel('Display name')).toHaveValue('Homelab Monitor');
 
-    // 2. Interactive Discord Embed Preview Testing
-    // Default preview: IP Changed
-    await expect(page.locator('text=🌐 Public IP Changed')).toBeVisible();
+  await page.getByRole('button', { name: 'Send test message' }).click();
+  await expect.poll(async () => (await app.stub()).requests.filter((r) => r.service === 'discord').length).toBe(1);
+});
 
-    // Click "DNS Success" preview tab
-    await page.getByRole('button', { name: 'DNS Success' }).click();
-    await expect(page.locator('text=✅ DNS Update Succeeded')).toBeVisible();
+test('NT-08/09/10/11: a refused message is shown with its reason and can be sent again', async ({ page, app }) => {
+  await app.json('patch', '/api/notifications/settings', { enabled: true, webhookUrl: WEBHOOK, cooldownSeconds: 0 });
+  await app.setStub({ discord: { status: 401, body: { message: 'Invalid Webhook Token' } } });
+  const job = await app.createJob();
+  await app.json('post', `/api/jobs/${job.id}/run`);
+  const failed = async () => (await app.json('get', '/api/notifications/history?status=FAILED')).total;
+  await expect.poll(failed, { timeout: 20_000 }).toBeGreaterThan(0);
 
-    // Click "DNS Failed" preview tab
-    await page.getByRole('button', { name: 'DNS Failed' }).click();
-    await expect(page.locator('text=❌ DNS Update Failed')).toBeVisible();
+  await page.goto('/notifications?status=FAILED');
+  await expect(page.getByText(/authentication failed/).filter({ visible: true }).first()).toBeVisible();
 
-    // Click "Outage" preview tab
-    await page.getByRole('button', { name: 'Outage' }).click();
-    await expect(page.locator('text=⚠️ Cloudflare Connection Lost')).toBeVisible();
+  await app.setStub({ discord: null });
+  // Discord disables a webhook it rejected; saving it again is what the page asks for
+  await app.json('patch', '/api/notifications/settings', { enabled: true, webhookUrl: WEBHOOK });
+  const before = await failed();
+  await page.reload();
+  await page.getByRole('button', { name: /^Retry / }).filter({ visible: true }).first().click();
+  await expect.poll(failed, { timeout: 20_000 }).toBeLessThan(before);
+});
 
-    // Click "Recovered" preview tab
-    await page.getByRole('button', { name: 'Recovered' }).click();
-    await expect(page.locator('text=🔄 Cloudflare Connection Recovered')).toBeVisible();
-
-    // Click "Digest" preview tab
-    await page.getByRole('button', { name: 'Digest' }).click();
-    await expect(page.locator('text=📊 PulseDNS Status Digest')).toBeVisible();
-
-    // 3. Live Bot Name Sync in Embed Preview
-    const botNameInput = page.locator('input[placeholder="PulseDNS"]');
-    await botNameInput.fill('Homelab Monitor');
-    await expect(page.locator('text=Homelab Monitor')).toBeVisible();
-
-    // 4. Invalid Webhook SSRF Validation
-    const webhookInput = page.locator('input[placeholder*="discord.com/api/webhooks"]');
-    if (await webhookInput.isVisible()) {
-      await webhookInput.fill('https://evil-attacker.com/webhook');
-      const testBtn = page.getByRole('button', { name: 'Test Webhook' });
-      await testBtn.click();
-      await expect(page.locator('text=not an authorized Discord endpoint').or(page.locator('text=Webhook test failed'))).toBeVisible({ timeout: 5000 });
-    }
-
-    // 5. Valid Webhook Configuration & Persistence
-    // If webhook is currently masked, click Replace
-    const replaceBtn = page.getByRole('button', { name: 'Replace' });
-    if (await replaceBtn.isVisible()) {
-      await replaceBtn.click();
-    }
-
-    const activeWebhookInput = page.locator('input[placeholder*="discord.com/api/webhooks"]');
-    await expect(activeWebhookInput).toBeVisible();
-
-    const sampleValidUrl =
-      'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789-_ABCDEFGHIJKLMNOPQRST';
-    await activeWebhookInput.fill(sampleValidUrl);
-
-    // Toggle Notifications to Enabled if not already
-    const enableToggle = page.locator('button[role="switch"]').first();
-    const isChecked = (await enableToggle.getAttribute('aria-checked')) === 'true';
-    if (!isChecked) {
-      await enableToggle.click();
-    }
-
-    // Set Bot Name
-    await botNameInput.fill('Homelab Monitor');
-
-    // Save Configuration
-    const saveBtn = page.getByRole('button', { name: 'Save Configuration' });
-    await saveBtn.click();
-    await expect(page.locator('text=Discord notification settings saved.')).toBeVisible();
-
-    // Verify Masked Display (Token should never be in plain text)
-    await expect(page.locator('input[value*="••••"]')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Replace' })).toBeVisible();
-
-    // Reload page to verify persistence
-    await page.reload();
-    await page.getByRole('button', { name: 'Notifications' }).click();
-    await expect(page.locator('input[value*="••••"]')).toBeVisible();
-    await expect(page.locator('input[value*="Homelab Monitor"]')).toBeVisible();
-
-    // 6. Delivery History Table Verification
-    await expect(page.getByRole('heading', { name: 'Delivery History' })).toBeVisible();
-    await expect(page.getByPlaceholder('Search domain, title, or error...')).toBeVisible();
-    await expect(page.getByTitle('Refresh history')).toBeVisible();
-
-    // 7. Mobile Responsive Layout Check
-    await page.setViewportSize({ width: 375, height: 667 });
-    await expect(page.getByRole('heading', { name: 'Discord Webhook Integration' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Save Configuration' })).toBeVisible();
-
-    // Reset viewport
-    await page.setViewportSize({ width: 1280, height: 800 });
-  });
+test('NT-01/02/03: unread events are counted per browser and can be marked as read', async ({ page, app }) => {
+  const job = await app.createJob();
+  await app.json('post', `/api/jobs/${job.id}/run`);
+  await page.goto('/');
+  const bell = page.getByRole('button', { name: /^Notifications, \d+ unread$/ });
+  const count = async () => Number((await bell.getAttribute('aria-label'))!.match(/\d+/)![0]);
+  const before = await count();
+  await bell.click();
+  await page.getByRole('button', { name: 'Mark as read' }).first().click();
+  await expect.poll(count).toBe(before - 1);
+  await page.getByRole('button', { name: 'Mark all as read' }).click();
+  await expect(page.getByRole('button', { name: 'Notifications', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Notifications', exact: true })).toBeVisible();
 });
