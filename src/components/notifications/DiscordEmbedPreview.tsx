@@ -158,7 +158,7 @@ export function DiscordEmbedPreview({
       case 'PERIODIC_SUMMARY':
         return {
           title: '📊 PulseDNS Status Digest',
-          description: 'Periodic summary of DDNS monitoring activities.',
+          description: 'Daily summary of the last 24 hours.',
           color: '#9B59B6',
           colorInt: DISCORD_COLORS.PURPLE,
           fields: [
@@ -166,8 +166,8 @@ export function DiscordEmbedPreview({
             { name: 'Active Jobs', value: '6', inline: true },
             { name: 'Successful Updates (24h)', value: '142', inline: true },
             { name: 'Failed Updates (24h)', value: '0', inline: true },
-            { name: 'IP Changes Detected', value: '1', inline: true },
-            { name: 'Provider Status', value: 'Cloudflare Connected', inline: true },
+            { name: 'IP Changes (24h)', value: '1', inline: true },
+            { name: 'Provider Status', value: '1 of 1 verified', inline: true },
             { name: 'Event Time', value: nowFormatted, inline: false },
           ],
         };

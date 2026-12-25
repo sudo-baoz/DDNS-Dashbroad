@@ -33,7 +33,7 @@ test('Capture responsive screenshots across all viewports', async ({ browser }) 
   for (const vp of VIEWPORTS) {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     for (const p of PAGES) {
-      await page.goto(`http://localhost:3000${p.path}`);
+      await page.goto(`${p.path}`);
       // Wait for content
       if (p.path === '/') {
         await page.waitForSelector('text=Managed Domains', { timeout: 10000 });

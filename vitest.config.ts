@@ -7,6 +7,10 @@ export default defineConfig({
     globals: true,
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
     exclude: ['e2e/**', 'node_modules/**'],
+    globalSetup: ['./test-support/global-setup.ts'],
+    setupFiles: ['./test-support/setup-db.ts'],
+    // Migration and agent tests start real CLI processes, which take seconds on slow machines
+    testTimeout: 60000,
   },
   resolve: {
     alias: {

@@ -55,6 +55,7 @@ services:
       - DATABASE_URL=file:/app/data/pulsedns.db
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       - ENABLE_WORKER=true
+      - DNS_RECONCILE_INTERVAL_MINUTES=${DNS_RECONCILE_INTERVAL_MINUTES:-30}
       - TRUSTED_ORIGINS=${TRUSTED_ORIGINS:-}
     volumes:
       - pulsedns_data:/app/data
@@ -149,6 +150,8 @@ server {
 ## 4. Upgrading to New Releases
 
 PulseDNS container images are versioned with semantic release tags and `:latest`.
+
+Database migrations run automatically when the container starts. Back up first; see [Database Upgrade & Rollback](DATABASE-UPGRADE.md).
 
 To update your running installation:
 

@@ -95,6 +95,7 @@ jobs:
           node scripts/migrate.js status
           ln -sf prisma/pulsedns.db pulsedns.db
 
+      # Unit, integration, migration and regression tests, including the real Bash and Python agents
       - name: Execute Vitest Suite
         run: npm run test:unit
 
@@ -108,8 +109,6 @@ jobs:
     env:
       ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
       DATABASE_URL: 'file:./prisma/pulsedns.db'
-      PORT: '3000'
-      ENABLE_WORKER: 'true'
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
@@ -126,15 +125,10 @@ jobs:
       - name: Install Playwright Browsers
         run: npx playwright install --with-deps chromium
 
-      - name: Initialize Database & Build Next.js
-        run: |
-          npx prisma generate
-          node scripts/migrate.js
-          ln -sf prisma/pulsedns.db pulsedns.db
-          npm run build
-
-      - name: Run Playwright Tests
-        run: npx playwright test e2e/pulsedns.spec.ts e2e/modals-and-forms.spec.ts e2e/notifications.spec.ts
+      # Builds the production app, then runs every spec on desktop and mobile. The Playwright
+      # config migrates a dedicated database and starts the app and its stub services.
+      - name: Build & Run Playwright Tests
+        run: npm run test:e2e
 
       - name: Upload Test Artifacts on Failure
         if: failure()

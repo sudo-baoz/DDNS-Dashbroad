@@ -75,6 +75,17 @@ export async function getPendingDeliveries(limit: number = 5) {
   });
 }
 
+/**
+ * Requeue deliveries a previous process left in SENDING when it stopped. Call once at startup.
+ * Discord may already have accepted such a message, so delivery is at-least-once.
+ */
+export async function recoverInterruptedDeliveries() {
+  return prisma.notificationDelivery.updateMany({
+    where: { status: 'SENDING' },
+    data: { status: 'RETRYING', nextAttemptAt: new Date(), lastError: 'Interrupted by a restart.' },
+  });
+}
+
 export async function markDeliverySending(id: string) {
   return prisma.notificationDelivery.update({
     where: { id },

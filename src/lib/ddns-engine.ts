@@ -1,16 +1,45 @@
 import prisma from './prisma';
 import { decryptText } from './crypto';
 import { getProviderAdapter } from './providers/factory';
-import { detectPublicIPv4, detectPublicIPv6, isValidIPv4, isValidIPv6 } from './ip-detector';
+import { ProviderApiError } from './providers/types';
+import {
+  detectPublicIPv4,
+  detectPublicIPv6,
+  isSameIp,
+  isValidIPv4,
+  isValidIPv6,
+  normalizeIp,
+} from './ip-detector';
+import { ipVersionForRecordType } from './job-config';
 import { logAudit } from './audit';
 import { notificationService, sanitizeLogMessage } from './notifications';
 
-// Concurrency lock: set of active job IDs currently executing
-const activeJobLocks = new Set<string>();
+// Executions touching the same DNS record run one after another. Held on globalThis because Next.js
+// bundles instrumentation (scheduler) and API routes separately, giving each its own module state.
+const globalForEngine = globalThis as unknown as { recordLocks?: Map<string, Promise<unknown>> };
+const recordLocks = (globalForEngine.recordLocks ??= new Map());
+
+async function withRecordLock<T>(recordId: string, run: () => Promise<T>): Promise<T> {
+  const previous = recordLocks.get(recordId) ?? Promise.resolve();
+  const current = previous.then(run, run);
+  recordLocks.set(recordId, current);
+  try {
+    return await current;
+  } finally {
+    if (recordLocks.get(recordId) === current) recordLocks.delete(recordId);
+  }
+}
+
+const RECONCILE_RETRY_MS = 5 * 60 * 1000;
+
+function reconcileIntervalMs(): number {
+  const minutes = Number(process.env.DNS_RECONCILE_INTERVAL_MINUTES);
+  return (Number.isFinite(minutes) && minutes >= 5 ? minutes : 30) * 60 * 1000;
+}
 
 export interface JobExecutionResult {
   jobId: string;
-  status: 'SUCCESS' | 'NO_CHANGE' | 'FAILED';
+  status: 'SUCCESS' | 'NO_CHANGE' | 'FAILED' | 'WAITING_FOR_IP';
   detectedIp: string;
   previousIp?: string;
   message: string;
@@ -55,41 +84,196 @@ function isProviderConnectionError(msg: string): boolean {
   );
 }
 
+type ReconcileOutcome =
+  | { state: 'in_sync' }
+  | { state: 'drift'; content: string }
+  | { state: 'missing' | 'unverified'; error: string };
+
+function notifyProviderReachable(provider: string) {
+  // Anti-spam only lets this through when an outage was previously recorded
+  notificationService.dispatch({
+    type: 'PROVIDER_CONNECTION_RECOVERED',
+    severity: 'SUCCESS',
+    title: '🔄 Cloudflare Connection Recovered',
+    description: 'Connection to Cloudflare has been restored.',
+    provider,
+    timestamp: new Date(),
+  }).catch(() => {});
+}
+
+function notifyProviderUnreachable(provider: string, errorMsg: string) {
+  notificationService.dispatch({
+    type: 'PROVIDER_CONNECTION_LOST',
+    severity: 'ERROR',
+    title: '⚠️ Cloudflare Connection Lost',
+    description: 'Cloudflare connection lost or failing.',
+    provider,
+    errorMessage: sanitizeLogMessage(errorMsg),
+    timestamp: new Date(),
+  }).catch(() => {});
+}
+
+/**
+ * Compare the provider's copy of a record with the expected address and persist what was learned.
+ * Reads the provider API rather than public DNS, which only shows edge IPs for proxied records.
+ */
+async function reconcileRecord(
+  job: LoadedJob,
+  expectedIp: string
+): Promise<ReconcileOutcome> {
+  const { record } = job;
+  const { provider } = record;
+  const nextReconcileAt = new Date(Date.now() + reconcileIntervalMs());
+
+  try {
+    const remote = await getProviderAdapter(provider.provider).getRecord(
+      loadCredentials(provider),
+      record.zone.zoneIdentifier,
+      record.recordIdentifier
+    );
+    if (remote.type !== record.type) {
+      throw new ProviderApiError(`record type is now ${remote.type}, expected ${record.type}`, 404);
+    }
+
+    const inSync = isSameIp(remote.content, expectedIp);
+    await prisma.$transaction([
+      prisma.dnsRecord.update({
+        where: { id: record.id },
+        data: {
+          content: inSync ? record.content : remote.content,
+          proxied: remote.proxied ?? record.proxied,
+          ttl: remote.ttl ?? record.ttl,
+          nextReconcileAt,
+          reconcileError: null,
+        },
+      }),
+      prisma.providerIntegration.update({
+        where: { id: provider.id },
+        data: { lastVerifiedAt: new Date() },
+      }),
+    ]);
+    notifyProviderReachable(provider.provider);
+    if (inSync) return { state: 'in_sync' };
+
+    await logAudit({
+      action: 'DNS_DRIFT',
+      severity: 'WARN',
+      description: `DNS record ${record.name} (${record.type}) was changed outside PulseDNS: provider has ${remote.content}, expected ${expectedIp}. Restoring.`,
+      metadata: { recordId: record.id, jobId: job.id, providerIp: remote.content, expectedIp },
+    });
+    return { state: 'drift', content: remote.content };
+  } catch (err: any) {
+    const reason = sanitizeLogMessage(err.message || 'unknown provider error');
+
+    if (err instanceof ProviderApiError && err.status === 404) {
+      const error = `DNS record ${record.name} no longer exists at the provider (${reason}). It is not recreated automatically.`;
+      await prisma.dnsRecord.update({
+        where: { id: record.id },
+        data: { nextReconcileAt, reconcileError: error },
+      });
+      if (!record.reconcileError) {
+        await logAudit({
+          action: 'DNS_DRIFT',
+          severity: 'ERROR',
+          description: error,
+          metadata: { recordId: record.id, jobId: job.id },
+        });
+        notifyUpdateFailed(job, error);
+      }
+      return { state: 'missing', error };
+    }
+
+    await prisma.dnsRecord.update({
+      where: { id: record.id },
+      data: { nextReconcileAt: new Date(Date.now() + RECONCILE_RETRY_MS) },
+    });
+    if (isProviderConnectionError(reason)) notifyProviderUnreachable(provider.provider, reason);
+    return { state: 'unverified', error: `Could not verify the record at the provider: ${reason}` };
+  }
+}
+
+function notifyUpdateFailed(job: LoadedJob, errorMsg: string) {
+  notificationService.dispatch({
+    type: 'DNS_UPDATE_FAILED',
+    severity: 'ERROR',
+    title: '❌ DNS Update Failed',
+    description: `Failed DDNS update for ${job.record.name}`,
+    domain: job.record.name,
+    jobId: job.id,
+    jobName: job.name,
+    recordType: job.record.type,
+    errorMessage: sanitizeLogMessage(errorMsg),
+    errorCategory: classifyErrorCategory(errorMsg),
+    timestamp: new Date(),
+  }).catch(() => {});
+}
+
+function loadCredentials(provider: LoadedJob['record']['provider']): Record<string, any> {
+  return JSON.parse(decryptText(provider.encryptedCredentials, provider.iv, provider.tag));
+}
+
+function loadJob(jobId: string) {
+  return prisma.ddnsJob.findUnique({
+    where: { id: jobId },
+    include: { record: { include: { zone: true, provider: true } }, remoteAgent: true },
+  });
+}
+
+type LoadedJob = NonNullable<Awaited<ReturnType<typeof loadJob>>>;
+
+/** Current public IP for the job's own IP family, or null when its agent has not reported one yet. */
+async function resolveDesiredIp(job: LoadedJob): Promise<string | null> {
+  if (job.sourceMode === 'REMOTE_AGENT') {
+    if (!job.remoteAgent) {
+      throw new Error('The remote agent bound to this job no longer exists. Edit the job to select another.');
+    }
+    return job.ipVersion === 'IPv6' ? job.remoteAgent.lastReportedIPv6 : job.remoteAgent.lastReportedIPv4;
+  }
+
+  const settings = await prisma.applicationSettings.findUnique({ where: { id: 'default' } });
+  const isV6 = job.ipVersion === 'IPv6';
+  const configuredUrls = isV6 ? settings?.ipv6SourceUrls : settings?.ipv4SourceUrls;
+  const urls = configuredUrls ? configuredUrls.split(',').map((s) => s.trim()) : undefined;
+  const timeoutMs = (settings?.requestTimeoutSec || 5) * 1000;
+  const result = isV6
+    ? await detectPublicIPv6(urls, timeoutMs)
+    : await detectPublicIPv4(urls, timeoutMs);
+  if (!result.ip) {
+    throw new Error(
+      `${job.ipVersion} detection failed: ${result.error || `No ${job.ipVersion} address returned`}`
+    );
+  }
+  return result.ip;
+}
+
 /**
  * Execute a single DDNS job.
- * Handles concurrency locks, IP detection, DNS record comparison, safe API update, and history logging.
+ * Handles concurrency, IP detection, DNS record comparison, reconciliation, safe API update, and history logging.
  */
 export async function executeDDNSJob(
   jobId: string,
-  options: { force?: boolean; explicitIp?: string } = {}
+  options: { force?: boolean } = {}
 ): Promise<JobExecutionResult> {
-  // Prevent duplicate concurrent executions of the same job
-  if (activeJobLocks.has(jobId)) {
+  const target = await prisma.ddnsJob.findUnique({ where: { id: jobId }, select: { recordId: true } });
+  if (!target) {
     return {
       jobId,
       status: 'FAILED',
       detectedIp: '',
-      message: 'Job is currently running in another execution thread. Skipped duplicate trigger.',
+      message: `DDNS Job ${jobId} not found.`,
       durationMs: 0,
     };
   }
+  return withRecordLock(target.recordId, () => runJob(jobId, options));
+}
 
-  activeJobLocks.add(jobId);
+async function runJob(jobId: string, options: { force?: boolean }): Promise<JobExecutionResult> {
   const startTime = Date.now();
+  let job: LoadedJob | null = null;
+  let providerCallFailed = false;
 
   try {
-    const job = await prisma.ddnsJob.findUnique({
-      where: { id: jobId },
-      include: {
-        record: {
-          include: {
-            zone: true,
-            provider: true,
-          },
-        },
-        remoteAgent: true,
-      },
-    });
+    job = await loadJob(jobId);
 
     if (!job) {
       throw new Error(`DDNS Job ${jobId} not found.`);
@@ -105,227 +289,238 @@ export async function executeDDNSJob(
       };
     }
 
-    // 1. Determine Desired IP Address
-    let detectedIp: string | null = null;
-    let detectionSource = job.sourceMode;
-
-    if (options.explicitIp) {
-      detectedIp = options.explicitIp.trim();
-    } else if (job.sourceMode === 'REMOTE_AGENT') {
-      if (job.remoteAgent && job.remoteAgent.lastReportedIp) {
-        detectedIp = job.remoteAgent.lastReportedIp;
-      } else {
-        throw new Error('Remote agent has not reported an IP address yet.');
-      }
-    } else {
-      // SERVER_IP mode: detect public IP from server
-      const settings = await prisma.applicationSettings.findUnique({ where: { id: 'default' } });
-      const ipv4Urls = settings?.ipv4SourceUrls
-        ? settings.ipv4SourceUrls.split(',').map((s) => s.trim())
-        : undefined;
-      const ipv6Urls = settings?.ipv6SourceUrls
-        ? settings.ipv6SourceUrls.split(',').map((s) => s.trim())
-        : undefined;
-
-      if (job.ipVersion === 'IPv6') {
-        const v6Result = await detectPublicIPv6(ipv6Urls, (settings?.requestTimeoutSec || 5) * 1000);
-        if (!v6Result.ip) {
-          throw new Error(`IPv6 detection failed: ${v6Result.error || 'No IPv6 address returned'}`);
-        }
-        detectedIp = v6Result.ip;
-      } else {
-        const v4Result = await detectPublicIPv4(ipv4Urls, (settings?.requestTimeoutSec || 5) * 1000);
-        if (!v4Result.ip) {
-          throw new Error(`IPv4 detection failed: ${v4Result.error || 'No IPv4 address returned'}`);
-        }
-        detectedIp = v4Result.ip;
-      }
+    // Jobs saved before validation existed may pair a record with the wrong family
+    if (ipVersionForRecordType(job.record.type) !== job.ipVersion) {
+      throw new Error(
+        `Job is misconfigured: a ${job.record.type} record cannot use ${job.ipVersion}. Edit the job to fix it.`
+      );
     }
 
-    // 2. Validate IP Address matches job record family
-    if (!detectedIp) {
-      throw new Error('Unable to detect public IP address.');
-    }
-
-    if (job.ipVersion === 'IPv4' && !isValidIPv4(detectedIp)) {
-      throw new Error(`Detected IP "${detectedIp}" is not a valid IPv4 address.`);
-    }
-    if (job.ipVersion === 'IPv6' && !isValidIPv6(detectedIp)) {
-      throw new Error(`Detected IP "${detectedIp}" is not a valid IPv6 address.`);
-    }
-
-    const currentRecordContent = job.record.content;
-    const isIpUnchanged = currentRecordContent.trim().toLowerCase() === detectedIp.trim().toLowerCase();
-
-    // 3. If identical, record NO_CHANGE and skip calling provider API
-    // (Never send notifications on unchanged IP during routine checks)
-    if (isIpUnchanged && !options.force) {
-      const durationMs = Date.now() - startTime;
-      const nextRun = new Date(Date.now() + job.intervalSeconds * 1000);
-
-      await prisma.$transaction([
-        prisma.ddnsJob.update({
-          where: { id: job.id },
-          data: {
-            status: 'SUCCESS',
-            lastExecutionAt: new Date(),
-            nextExecutionAt: nextRun,
-            lastError: null,
-          },
-        }),
-        prisma.ddnsExecution.create({
-          data: {
-            jobId: job.id,
-            detectedIp,
-            previousIp: currentRecordContent,
-            status: 'NO_CHANGE',
-            message: `Current IP matches DNS record (${detectedIp}). No API update required.`,
-            durationMs,
-          },
-        }),
-        prisma.dnsRecord.update({
-          where: { id: job.record.id },
-          data: {
-            lastDetectedIp: detectedIp,
-          },
-        }),
-      ]);
-
+    // 1. Determine desired IP address
+    const desiredIp = await resolveDesiredIp(job);
+    if (!desiredIp) {
+      const message = `Waiting for remote agent "${job.remoteAgent?.name}" to report an ${job.ipVersion} address.`;
+      await prisma.ddnsJob.update({
+        where: { id: job.id },
+        data: {
+          status: 'WAITING_FOR_IP',
+          lastExecutionAt: new Date(),
+          nextExecutionAt: new Date(Date.now() + job.intervalSeconds * 1000),
+          lastError: message,
+        },
+      });
       return {
-        jobId: job.id,
-        status: 'NO_CHANGE',
-        detectedIp,
-        previousIp: currentRecordContent,
-        message: 'IP address unchanged. Update omitted.',
-        durationMs,
+        jobId,
+        status: 'WAITING_FOR_IP',
+        detectedIp: '',
+        message,
+        durationMs: Date.now() - startTime,
       };
     }
 
-    // 4. IP changed: Notify Public IP Changed Event first
-    notificationService.dispatch({
-      type: 'PUBLIC_IP_CHANGED',
-      severity: 'INFO',
-      title: '🌐 Public IP Changed',
-      description: `Public IP address changed for ${job.record.name}`,
-      domain: job.record.name,
-      jobId: job.id,
-      jobName: job.name,
-      recordType: job.record.type,
-      previousIp: currentRecordContent,
-      newIp: detectedIp,
-      detectionSource: detectionSource,
-      timestamp: new Date(),
-    }).catch(() => {});
+    // 2. Validate IP address matches job family
+    const isValid = job.ipVersion === 'IPv6' ? isValidIPv6(desiredIp) : isValidIPv4(desiredIp);
+    if (!isValid) {
+      throw new Error(`Detected IP "${desiredIp}" is not a valid ${job.ipVersion} address.`);
+    }
 
-    // Decrypt credentials & call Provider Adapter
-    const provider = job.record.provider;
-    const credentials = JSON.parse(
-      decryptText(provider.encryptedCredentials, provider.iv, provider.tag)
-    );
-    const adapter = getProviderAdapter(provider.provider);
+    const { record } = job;
+    const { provider } = record;
+    const detectedIp = normalizeIp(desiredIp);
+    const detectionSource = job.sourceMode;
+    let currentContent = record.content;
 
-    // Call updateRecord on Cloudflare / provider
-    const updatedRecord = await adapter.updateRecord(
-      credentials,
-      job.record.zone.zoneIdentifier,
-      job.record.recordIdentifier,
-      {
-        content: detectedIp,
-        proxied: job.record.proxied,
-        ttl: job.record.ttl,
+    // 3. Identical to our copy: skip the write, and periodically check that the provider agrees
+    if (isSameIp(currentContent, detectedIp) && !options.force) {
+      const isReconcileDue = !record.nextReconcileAt || record.nextReconcileAt.getTime() <= Date.now();
+      const outcome =
+        record.isManaged && isReconcileDue ? await reconcileRecord(job, detectedIp) : null;
+
+      if (outcome?.state === 'drift') {
+        currentContent = outcome.content;
+      } else {
+        const missingError =
+          outcome?.state === 'missing' ? outcome.error : outcome?.state === 'in_sync' ? null : record.reconcileError;
+        const recordError = record.isManaged ? missingError : null;
+        const status = recordError ? 'FAILED' : 'NO_CHANGE';
+        const lastError = recordError ?? (outcome?.state === 'unverified' ? outcome.error : null);
+        const message =
+          lastError ?? `Current IP matches DNS record (${detectedIp}). No API update required.`;
+        const durationMs = Date.now() - startTime;
+
+        await prisma.$transaction([
+          prisma.ddnsJob.update({
+            where: { id: job.id },
+            data: {
+              status: recordError ? 'FAILED' : 'SUCCESS',
+              lastExecutionAt: new Date(),
+              nextExecutionAt: new Date(Date.now() + job.intervalSeconds * 1000),
+              lastError,
+            },
+          }),
+          prisma.ddnsExecution.create({
+            data: {
+              jobId: job.id,
+              detectedIp,
+              previousIp: currentContent,
+              status,
+              message,
+              durationMs,
+            },
+          }),
+          prisma.dnsRecord.update({
+            where: { id: record.id },
+            data: { lastDetectedIp: detectedIp },
+          }),
+        ]);
+
+        return {
+          jobId: job.id,
+          status,
+          detectedIp,
+          previousIp: currentContent,
+          message: lastError ?? 'IP address unchanged. Update omitted.',
+          durationMs,
+        };
       }
-    );
+    }
+
+    // 4. Write to the provider. Only the address is sent, so TTL and proxy settings stay as they are there.
+    // The public IP changed only if it differs from the last one detected; otherwise this write is
+    // a forced refresh or a drift repair.
+    const previousPublicIp = record.lastDetectedIp ?? record.content;
+    const isPublicIpChanged = !isSameIp(previousPublicIp, detectedIp);
+    const isContentChanged = !isSameIp(currentContent, detectedIp);
+
+    const credentials = loadCredentials(provider);
+    const adapter = getProviderAdapter(provider.provider);
+    const updatedRecord = await adapter
+      .updateRecord(credentials, record.zone.zoneIdentifier, record.recordIdentifier, {
+        content: detectedIp,
+      })
+      .catch((err) => {
+        providerCallFailed = true;
+        throw err;
+      });
 
     const durationMs = Date.now() - startTime;
-    const nextRun = new Date(Date.now() + job.intervalSeconds * 1000);
+    const now = new Date();
+    const message = isContentChanged
+      ? `Successfully updated ${record.name} from ${currentContent} to ${detectedIp}`
+      : `Force update re-applied ${detectedIp} to ${record.name}. IP address unchanged.`;
 
-    // 5. Persist success state, execution log, and IP history
+    // 5. Persist success state and execution log, plus IP history when the public IP really changed
     await prisma.$transaction([
       prisma.ddnsJob.update({
         where: { id: job.id },
         data: {
           status: 'SUCCESS',
-          lastExecutionAt: new Date(),
-          nextExecutionAt: nextRun,
+          lastExecutionAt: now,
+          nextExecutionAt: new Date(now.getTime() + job.intervalSeconds * 1000),
           lastError: null,
         },
       }),
       prisma.dnsRecord.update({
-        where: { id: job.record.id },
+        where: { id: record.id },
         data: {
           content: updatedRecord.content,
+          proxied: updatedRecord.proxied ?? record.proxied,
+          ttl: updatedRecord.ttl ?? record.ttl,
           lastDetectedIp: detectedIp,
-          lastUpdatedAt: new Date(),
+          lastUpdatedAt: now,
+          nextReconcileAt: new Date(now.getTime() + reconcileIntervalMs()),
+          reconcileError: null,
         },
+      }),
+      prisma.providerIntegration.update({
+        where: { id: provider.id },
+        data: { lastVerifiedAt: now },
       }),
       prisma.ddnsExecution.create({
         data: {
           jobId: job.id,
           detectedIp,
-          previousIp: currentRecordContent,
+          previousIp: currentContent,
           status: 'SUCCESS',
-          message: `Successfully updated ${job.record.name} from ${currentRecordContent} to ${detectedIp}`,
+          message,
           durationMs,
         },
       }),
-      prisma.ipHistory.create({
-        data: {
-          recordId: job.record.id,
-          oldIp: currentRecordContent,
-          newIp: detectedIp,
-          source: detectionSource,
-        },
-      }),
+      ...(isPublicIpChanged
+        ? [
+            prisma.ipHistory.create({
+              data: {
+                recordId: record.id,
+                oldIp: previousPublicIp,
+                newIp: detectedIp,
+                source: detectionSource,
+              },
+            }),
+          ]
+        : []),
     ]);
 
     // Record structured audit log
     await logAudit({
       action: 'DNS_UPDATE',
       severity: 'SUCCESS',
-      description: `Updated DNS record ${job.record.name} (${job.record.type}) to ${detectedIp}`,
+      description: isContentChanged
+        ? `Updated DNS record ${record.name} (${record.type}) to ${detectedIp}`
+        : `Force update re-applied ${detectedIp} to DNS record ${record.name} (${record.type}); IP unchanged`,
       metadata: {
         jobName: job.name,
-        recordName: job.record.name,
-        oldIp: currentRecordContent,
+        recordName: record.name,
+        oldIp: currentContent,
         newIp: detectedIp,
+        publicIpChanged: isPublicIpChanged,
+        forced: !!options.force,
         provider: provider.provider,
         durationMs,
       },
     });
 
-    // Dispatch DNS_UPDATE_SUCCESS notification
+    // Sent once per change, after the write: retries of a failing update must not repeat it
+    if (isPublicIpChanged) {
+      notificationService.dispatch({
+        type: 'PUBLIC_IP_CHANGED',
+        severity: 'INFO',
+        title: '🌐 Public IP Changed',
+        description: `Public IP address changed for ${record.name}`,
+        domain: record.name,
+        jobId: job.id,
+        jobName: job.name,
+        recordType: record.type,
+        previousIp: previousPublicIp,
+        newIp: detectedIp,
+        detectionSource,
+        timestamp: now,
+      }).catch(() => {});
+    }
+
     notificationService.dispatch({
       type: 'DNS_UPDATE_SUCCESS',
       severity: 'SUCCESS',
       title: '✅ DNS Update Succeeded',
       description: `Cloudflare DNS record updated to ${detectedIp}`,
-      domain: job.record.name,
+      domain: record.name,
       jobId: job.id,
       jobName: job.name,
-      recordType: job.record.type,
-      previousIp: currentRecordContent,
+      recordType: record.type,
+      previousIp: currentContent,
       newIp: detectedIp,
       provider: provider.provider,
       latencyMs: durationMs,
-      timestamp: new Date(),
+      timestamp: now,
     }).catch(() => {});
 
-    // If Cloudflare connection was previously down, dispatch recovery
-    notificationService.dispatch({
-      type: 'PROVIDER_CONNECTION_RECOVERED',
-      severity: 'SUCCESS',
-      title: '🔄 Cloudflare Connection Recovered',
-      description: 'Connection to Cloudflare has been restored.',
-      provider: provider.provider,
-      timestamp: new Date(),
-    }).catch(() => {});
+    notifyProviderReachable(provider.provider);
 
     return {
       jobId: job.id,
       status: 'SUCCESS',
       detectedIp,
-      previousIp: currentRecordContent,
-      message: `Updated DNS record to ${detectedIp}`,
+      previousIp: currentContent,
+      message: isContentChanged ? `Updated DNS record to ${detectedIp}` : message,
       durationMs,
     };
   } catch (err: any) {
@@ -334,13 +529,8 @@ export async function executeDDNSJob(
 
     // Persist failure state
     try {
-      const job = await prisma.ddnsJob.findUnique({
-        where: { id: jobId },
-        include: { record: true },
-      });
-
       if (job) {
-        // Calculate retry backoff (e.g. interval or exponential backoff)
+        // Retry sooner than the regular interval, at most every 60 seconds
         const nextRetry = new Date(Date.now() + Math.min(job.intervalSeconds, 60) * 1000);
 
         await prisma.$transaction([
@@ -374,32 +564,11 @@ export async function executeDDNSJob(
           },
         });
 
-        // Dispatch DNS_UPDATE_FAILED notification (sanitized of sensitive tokens)
-        notificationService.dispatch({
-          type: 'DNS_UPDATE_FAILED',
-          severity: 'ERROR',
-          title: '❌ DNS Update Failed',
-          description: `Failed DDNS update for ${job.record?.name || job.name}`,
-          domain: job.record?.name,
-          jobId: job.id,
-          jobName: job.name,
-          recordType: job.record?.type,
-          errorMessage: sanitizeLogMessage(errorMsg),
-          errorCategory: classifyErrorCategory(errorMsg),
-          timestamp: new Date(),
-        }).catch(() => {});
+        notifyUpdateFailed(job, errorMsg);
 
-        // If provider connection / network failed, dispatch PROVIDER_CONNECTION_LOST
-        if (isProviderConnectionError(errorMsg)) {
-          notificationService.dispatch({
-            type: 'PROVIDER_CONNECTION_LOST',
-            severity: 'ERROR',
-            title: '⚠️ Cloudflare Connection Lost',
-            description: 'Cloudflare connection lost or failing.',
-            provider: 'Cloudflare',
-            errorMessage: sanitizeLogMessage(errorMsg),
-            timestamp: new Date(),
-          }).catch(() => {});
+        // Only a failed provider call says anything about the provider; IP detection can time out too
+        if (providerCallFailed && isProviderConnectionError(errorMsg)) {
+          notifyProviderUnreachable(job.record.provider.provider, errorMsg);
         }
       }
     } catch (saveErr) {
@@ -413,15 +582,26 @@ export async function executeDDNSJob(
       message: errorMsg,
       durationMs,
     };
-  } finally {
-    activeJobLocks.delete(jobId);
   }
 }
+
+let isDuePassRunning = false;
 
 /**
  * Execute all enabled DDNS jobs that are due for execution.
  */
 export async function runDueDDNSJobs(): Promise<JobExecutionResult[]> {
+  // A slow pass can outlast the scheduler tick; the next tick must not start the same jobs again
+  if (isDuePassRunning) return [];
+  isDuePassRunning = true;
+  try {
+    return await runDuePass();
+  } finally {
+    isDuePassRunning = false;
+  }
+}
+
+async function runDuePass(): Promise<JobExecutionResult[]> {
   const now = new Date();
 
   // Find enabled jobs whose nextExecutionAt is null or in the past

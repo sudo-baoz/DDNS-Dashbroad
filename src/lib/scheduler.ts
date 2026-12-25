@@ -60,32 +60,6 @@ async function sendStartupNotificationSafe() {
 }
 
 /**
- * Check if periodic summary digest should be generated.
- */
-async function checkPeriodicDigest() {
-  try {
-    const settings = await prisma.notificationSetting.findUnique({
-      where: { id: 'default' },
-    });
-
-    if (!settings || !settings.enabled || !settings.periodicSummaryEnabled) {
-      return;
-    }
-
-    const intervalMs = settings.periodicSummarySchedule === 'weekly'
-      ? 7 * 24 * 60 * 60 * 1000
-      : 24 * 60 * 60 * 1000;
-
-    const lastRun = settings.lastSummaryAt ? new Date(settings.lastSummaryAt).getTime() : 0;
-    if (Date.now() - lastRun >= intervalMs) {
-      await notificationService.generatePeriodicDigest();
-    }
-  } catch (err) {
-    console.error('[PulseDNS] Error checking periodic digest:', err);
-  }
-}
-
-/**
  * Start the background DDNS scheduler and notification worker.
  */
 export function startDDNSScheduler() {
@@ -116,7 +90,7 @@ export function startDDNSScheduler() {
   }, 10000);
 
   // Check periodic digest every 15 minutes
-  digestInterval = setInterval(checkPeriodicDigest, 15 * 60 * 1000);
+  digestInterval = setInterval(() => notificationService.generatePeriodicDigest(), 15 * 60 * 1000);
 
   const cleanup = () => {
     console.log('[PulseDNS] Gracefully stopping background workers...');

@@ -44,7 +44,7 @@ cp .env.example .env
 # 3. Install dependencies & initialize database
 npm install
 npx prisma generate
-npx prisma db push
+npm run db:migrate
 
 # 4. Start the application
 npm run dev
@@ -105,9 +105,15 @@ AGENT_TOKEN="pulse_your_secret_token" \
 python3 ./scripts/pulsedns-agent.py
 ```
 
+### Dual-Stack (IPv4 and IPv6)
+Set `IP_MODE=dual` to report both addresses in one run, so a single agent can keep an A and an AAAA record current. `IP_MODE=ipv6` reports IPv6 only; the default is `ipv4`.
+
+Both clients exit with code 0 only when no DNS update failed. The API contract, exit codes and all settings are described in [Remote Agent](docs/REMOTE-AGENT.md).
+
 ### Systemd Timer / Crontab Example
+Errors go to stderr. Discard only stdout, so cron can report failures:
 ```cron
-*/5 * * * * AGENT_TOKEN="pulse_your_secret_token" PULSEDNS_URL="https://ddns.example.com" /usr/local/bin/pulsedns-agent.sh >/dev/null 2>&1
+*/5 * * * * AGENT_TOKEN="pulse_your_secret_token" PULSEDNS_URL="https://ddns.example.com" /usr/local/bin/pulsedns-agent.sh >/dev/null
 ```
 
 ---
@@ -120,11 +126,12 @@ PulseDNS includes full unit, integration, and Playwright end-to-end browser test
 # Run unit & integration tests (Vitest)
 npm run test
 
-# Run full end-to-end Playwright tests across Desktop and Mobile viewports
+# Build the app and run the end-to-end Playwright tests across Desktop and Mobile viewports
+npx playwright install chromium
 npm run test:e2e
 
 # Capture responsive screenshots (1920px, 1440px, 768px, 390px, 375px)
-npx playwright test e2e/screenshots.spec.ts --project="Desktop Chrome"
+npm run build && npm run screenshots
 ```
 
 ---
@@ -133,6 +140,9 @@ npx playwright test e2e/screenshots.spec.ts --project="Desktop Chrome"
 
 - [CI/CD Pipeline & GitHub Actions](docs/CI-CD.md)
 - [Docker Production Deployment](docs/DOCKER-DEPLOYMENT.md)
+- [Remote Agent: Dual-Stack, API Contract & Exit Codes](docs/REMOTE-AGENT.md)
+- [Database Upgrade & Rollback](docs/DATABASE-UPGRADE.md)
+- [Bug Fix Report](docs/BUGFIX-REPORT.md)
 - [Architecture & Provider Plugins](ARCHITECTURE.md)
 - [Production Deployment Guide](DEPLOYMENT.md)
 - [Security Model & Threat Defenses](SECURITY.md)

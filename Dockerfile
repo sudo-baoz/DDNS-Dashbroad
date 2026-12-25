@@ -35,6 +35,8 @@ COPY --chown=node:node --from=builder /app/public ./public
 COPY --chown=node:node --from=builder /app/.next ./.next
 COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/package.json ./package.json
+# `next start` reads instrumentationHook from here; without it the scheduler never starts
+COPY --chown=node:node --from=builder /app/next.config.js ./next.config.js
 COPY --chown=node:node --from=builder /app/prisma ./prisma
 COPY --chown=node:node --from=builder /app/scripts ./scripts
 

@@ -13,7 +13,9 @@ export type AuditAction =
   | 'JOB_DELETE'
   | 'JOB_EXECUTE'
   | 'DNS_UPDATE'
+  | 'DNS_DRIFT'
   | 'IP_CHANGE'
+  | 'AGENT_REPORT'
   | 'AGENT_TOKEN_CREATE'
   | 'AGENT_TOKEN_REVOKE'
   | 'SETTINGS_UPDATE';

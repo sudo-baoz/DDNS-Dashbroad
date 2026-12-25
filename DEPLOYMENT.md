@@ -98,6 +98,7 @@ If running without Docker directly on an Ubuntu/Debian server:
 git clone https://github.com/your-repo/DDNS-Dashbroad.git /opt/pulsedns
 cd /opt/pulsedns
 npm ci
+npm run db:migrate
 npm run build
 ```
 
@@ -130,6 +131,8 @@ sudo systemctl status pulsedns
 ---
 
 ## 4. Backup & Disaster Recovery
+
+Back up before every upgrade. See [Database Upgrade & Rollback](docs/DATABASE-UPGRADE.md).
 
 All persistent data (user accounts, session history, encrypted tokens, synced zones, DDNS jobs, execution logs) is contained in the SQLite database file:
 

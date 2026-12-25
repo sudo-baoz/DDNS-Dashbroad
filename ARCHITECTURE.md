@@ -89,22 +89,53 @@ When updating DNS records, Cloudflare's `PATCH` endpoint is utilized with target
 The DDNS execution loop follows strict idempotency and change-detection rules:
 
 1. **Trigger**: Fired either automatically by the background worker, via manual "Run Now" in the UI, or upon receipt of a Remote Agent check-in.
-2. **Concurrency Guard**: A per-job in-memory lock (`activeJobLocks`) rejects duplicate concurrent triggers.
+2. **Concurrency Guard**: Executions that touch the same DNS record run one after another, across the scheduler and the API. A second trigger waits, then sees the updated record and usually ends as `NO_CHANGE`.
 3. **Target IP Resolution**:
    - `SERVER_IP`: Outbound detection using redundant mirrors (`api.ipify.org`, `icanhazip.com`, `ifconfig.me`).
-   - `REMOTE_AGENT`: Looked up from the authenticated agent's latest reported IP.
+   - `REMOTE_AGENT`: The agent's latest address of the job's own family (`lastReportedIPv4` or `lastReportedIPv6`). The other family is never used instead. Until one is reported, the job is `WAITING_FOR_IP`.
 4. **Validation**: IP string is parsed against strict IPv4 or IPv6 regular expressions and Node `net.isIP`.
 5. **No-Change Optimization**:
    - If the detected IP is identical to the current DNS record IP, an audit status of `NO_CHANGE` is recorded.
    - **No outbound write request is dispatched to Cloudflare**, preventing unnecessary API rate limit usage and audit clutter.
 6. **Provider Update**:
    - Provider credentials are decrypted using AES-256-GCM.
-   - Cloudflare API is invoked to update the record.
+   - Cloudflare API is invoked to update the record. Only the address is sent, so TTL and proxy settings are left as they are.
    - Response payload is validated for `success: true`.
 7. **Persistence & History**:
    - `DdnsExecution` record is written with latency measurement in milliseconds.
-   - `IpHistory` tracks old IP -> new IP progression.
+   - `IpHistory` gets a row, and `PUBLIC_IP_CHANGED` is sent, only when the public IP differs from the last one detected. Forced updates and drift repairs with an unchanged IP are recorded as executions only.
    - Next execution timestamp is updated based on configured interval.
+
+### DNS Reconciliation
+
+When the IP is unchanged, the engine periodically reads the record from the provider API to find changes made outside PulseDNS. It does this every `DNS_RECONCILE_INTERVAL_MINUTES` (default 30, minimum 5) for managed records with an enabled job.
+
+| Provider says | Result |
+|---|---|
+| Same address | Nothing is written |
+| Different address | `DNS_DRIFT` audit entry, then the address is restored |
+| Record missing, or its type changed | Job is `FAILED`, reported once. The record is not recreated |
+| Error or timeout | Local data is kept and the check repeats after 5 minutes |
+
+Reading the provider API instead of public DNS matters for proxied records, whose public answers are Cloudflare edge addresses.
+
+### Record Ownership (`isManaged`)
+
+`isManaged` means PulseDNS may correct the record during reconciliation. Creating a job sets it. Deleting a job does not clear it, because a record can be managed without a job or have several. Switching a record to unmanaged stops drift repair but not its jobs; pause or delete those to stop updates entirely.
+
+### Notification Delivery
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Stored in the outbox, not sent yet |
+| `SENDING` | A request to Discord is in progress |
+| `RETRYING` | A temporary failure; another attempt is scheduled |
+| `SENT` | Discord accepted the message |
+| `FAILED` | A permanent error, or all attempts used |
+
+Deliveries interrupted by a restart are sent again, so delivery is at-least-once and a duplicate is possible after a crash.
+
+The daily digest covers exactly 24 hours and the weekly digest exactly 7 days, start inclusive and end exclusive. Each period begins where the previous one ended. `lastSummaryAt` is the end of the last period placed in the outbox, not proof of delivery; if enqueueing fails it stays unchanged and the digest is tried again within 15 minutes.
 
 ---
 

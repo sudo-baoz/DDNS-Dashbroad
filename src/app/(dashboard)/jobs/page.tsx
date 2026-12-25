@@ -12,12 +12,24 @@ import {
   Server,
   Radio,
   History,
+  Pencil,
   Trash2,
   ArrowRight,
 } from 'lucide-react';
 import { Modal } from '@/components/Modal';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useToast } from '@/components/ToastProvider';
+
+// The only IP family each record type can hold; the API enforces the same rule
+const IP_VERSION_BY_TYPE: Record<string, 'IPv4' | 'IPv6'> = { A: 'IPv4', AAAA: 'IPv6' };
+
+const INTERVAL_OPTIONS = [
+  { value: 60, label: 'Every 1 minute' },
+  { value: 300, label: 'Every 5 minutes (Recommended)' },
+  { value: 900, label: 'Every 15 minutes' },
+  { value: 1800, label: 'Every 30 minutes' },
+  { value: 3600, label: 'Every 1 hour' },
+];
 
 export default function DDNSJobsPage() {
   const [jobs, setJobs] = useState<any[]>([]);
@@ -26,7 +38,8 @@ export default function DDNSJobsPage() {
   const [loading, setLoading] = useState(true);
 
   // Modals
-  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [formModalOpen, setFormModalOpen] = useState(false);
+  const [editingJob, setEditingJob] = useState<any | null>(null);
   const [historyModalJob, setHistoryModalJob] = useState<any | null>(null);
   const [jobExecutions, setJobExecutions] = useState<any[]>([]);
   const [deleteJobTarget, setDeleteJobTarget] = useState<any | null>(null);
@@ -34,11 +47,14 @@ export default function DDNSJobsPage() {
   // Form State
   const [formName, setFormName] = useState('');
   const [formRecordId, setFormRecordId] = useState('');
-  const [formIpVersion, setFormIpVersion] = useState<'IPv4' | 'IPv6'>('IPv4');
   const [formSourceMode, setFormSourceMode] = useState<'SERVER_IP' | 'REMOTE_AGENT'>('SERVER_IP');
   const [formAgentId, setFormAgentId] = useState('');
   const [formInterval, setFormInterval] = useState(300);
+  const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const selectedRecord = records.find((r) => r.id === formRecordId);
+  const formIpVersion = IP_VERSION_BY_TYPE[selectedRecord?.type] ?? 'IPv4';
 
   const toast = useToast();
 
@@ -65,9 +81,10 @@ export default function DDNSJobsPage() {
 
       if (recRes.ok) {
         const rData = await recRes.json();
-        setRecords(rData.records || []);
-        if (rData.records.length > 0 && !formRecordId) {
-          setFormRecordId(rData.records[0].id);
+        const usable = (rData.records || []).filter((r: any) => IP_VERSION_BY_TYPE[r.type]);
+        setRecords(usable);
+        if (usable.length > 0 && !formRecordId) {
+          setFormRecordId(usable[0].id);
         }
       }
 
@@ -119,6 +136,8 @@ export default function DDNSJobsPage() {
           toast.success(`Updated DNS: ${data.message}`);
         } else if (data.status === 'NO_CHANGE') {
           toast.info(`No update needed: ${data.message}`);
+        } else if (data.status === 'WAITING_FOR_IP') {
+          toast.info(data.message);
         } else {
           toast.error(`Update failed: ${data.message}`);
         }
@@ -131,36 +150,64 @@ export default function DDNSJobsPage() {
     }
   };
 
-  const handleCreateJob = async (e: React.FormEvent) => {
+  const openCreateForm = () => {
+    setEditingJob(null);
+    setFormError(null);
+    setFormModalOpen(true);
+  };
+
+  const openEditForm = (job: any) => {
+    setEditingJob(job);
+    setFormName(job.name);
+    setFormRecordId(job.recordId);
+    setFormSourceMode(job.sourceMode);
+    setFormAgentId(job.remoteAgentId || agents[0]?.id || '');
+    setFormInterval(job.intervalSeconds);
+    setFormError(null);
+    setFormModalOpen(true);
+  };
+
+  const closeForm = () => {
+    setFormModalOpen(false);
+    if (editingJob) {
+      // Do not carry the edited job's values into the next "Create"
+      setEditingJob(null);
+      setFormName('');
+    }
+  };
+
+  const handleSubmitJob = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     setIsSubmitting(true);
 
     try {
-      const res = await fetch('/api/jobs', {
-        method: 'POST',
+      const res = await fetch(editingJob ? `/api/jobs/${editingJob.id}` : '/api/jobs', {
+        method: editingJob ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: formName,
-          recordId: formRecordId,
+          recordId: editingJob ? undefined : formRecordId,
           ipVersion: formIpVersion,
           sourceMode: formSourceMode,
           remoteAgentId: formSourceMode === 'REMOTE_AGENT' ? formAgentId : undefined,
           intervalSeconds: formInterval,
-          enabled: true,
+          enabled: editingJob ? undefined : true,
         }),
       });
 
       const data = await res.json();
       if (res.ok) {
-        toast.success(`DDNS Job "${data.job.name}" created!`);
-        setCreateModalOpen(false);
+        toast.success(`DDNS Job "${data.job.name}" ${editingJob ? 'updated' : 'created'}!`);
+        setFormModalOpen(false);
+        setEditingJob(null);
         setFormName('');
         await fetchJobs();
       } else {
-        toast.error(data.error || 'Failed to create job.');
+        setFormError(data.error || 'Failed to save job.');
       }
     } catch (err: any) {
-      toast.error(err.message || 'Creation failed.');
+      setFormError(err.message || 'Saving failed.');
     } finally {
       setIsSubmitting(false);
     }
@@ -209,7 +256,7 @@ export default function DDNSJobsPage() {
           </p>
         </div>
         <button
-          onClick={() => setCreateModalOpen(true)}
+          onClick={openCreateForm}
           className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 transition-all"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -293,13 +340,21 @@ export default function DDNSJobsPage() {
               </div>
 
               {/* Actions Right */}
-              <div className="flex items-center gap-2 self-end md:self-center">
+              <div className="flex flex-wrap items-center justify-end gap-2 self-end md:self-center">
                 <button
                   onClick={() => openHistory(job)}
                   title="Execution History"
                   className="p-2 rounded-xl border border-slate-800 hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
                 >
                   <History className="w-4 h-4" />
+                </button>
+
+                <button
+                  onClick={() => openEditForm(job)}
+                  title="Edit Job"
+                  className="p-2 rounded-xl border border-slate-800 hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
                 </button>
 
                 <button
@@ -336,7 +391,7 @@ export default function DDNSJobsPage() {
               Create an automated job to periodically check and sync your public IP with Cloudflare.
             </p>
             <button
-              onClick={() => setCreateModalOpen(true)}
+              onClick={openCreateForm}
               className="mt-4 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
             >
               Create First Job
@@ -345,17 +400,18 @@ export default function DDNSJobsPage() {
         )}
       </div>
 
-      {/* Create Job Modal */}
+      {/* Create / Edit Job Modal */}
       <Modal
-        isOpen={createModalOpen}
-        onClose={() => setCreateModalOpen(false)}
-        title="Create Automated DDNS Job"
+        isOpen={formModalOpen}
+        onClose={closeForm}
+        title={editingJob ? 'Edit DDNS Job' : 'Create Automated DDNS Job'}
         description="Configure continuous background dynamic DNS synchronization."
       >
-        <form onSubmit={handleCreateJob} className="space-y-4">
+        <form onSubmit={handleSubmitJob} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Job Name</label>
+            <label htmlFor="job-name" className="block text-xs font-medium text-slate-300 mb-1">Job Name</label>
             <input
+              id="job-name"
               type="text"
               required
               value={formName}
@@ -366,9 +422,11 @@ export default function DDNSJobsPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Target DNS Record</label>
+            <label htmlFor="job-record" className="block text-xs font-medium text-slate-300 mb-1">Target DNS Record</label>
             <select
+              id="job-record"
               required
+              disabled={!!editingJob}
               value={formRecordId}
               onChange={(e) => setFormRecordId(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -383,10 +441,12 @@ export default function DDNSJobsPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">IP Protocol</label>
+              <label htmlFor="job-ip-version" className="block text-xs font-medium text-slate-300 mb-1">IP Protocol</label>
               <select
+                id="job-ip-version"
                 value={formIpVersion}
-                onChange={(e) => setFormIpVersion(e.target.value as 'IPv4' | 'IPv6')}
+                disabled
+                title="Set by the type of the selected DNS record"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
               >
                 <option value="IPv4">IPv4 (A Record)</option>
@@ -395,17 +455,21 @@ export default function DDNSJobsPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Check Interval</label>
+              <label htmlFor="job-interval" className="block text-xs font-medium text-slate-300 mb-1">Check Interval</label>
               <select
+                id="job-interval"
                 value={formInterval}
                 onChange={(e) => setFormInterval(parseInt(e.target.value, 10))}
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
               >
-                <option value={60}>Every 1 minute</option>
-                <option value={300}>Every 5 minutes (Recommended)</option>
-                <option value={900}>Every 15 minutes</option>
-                <option value={1800}>Every 30 minutes</option>
-                <option value={3600}>Every 1 hour</option>
+                {!INTERVAL_OPTIONS.some((o) => o.value === formInterval) && (
+                  <option value={formInterval}>Every {formInterval} seconds</option>
+                )}
+                {INTERVAL_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -453,18 +517,19 @@ export default function DDNSJobsPage() {
 
           {formSourceMode === 'REMOTE_AGENT' && (
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label htmlFor="job-agent" className="block text-xs font-medium text-slate-300 mb-1">
                 Select Remote Agent
               </label>
               {agents.length > 0 ? (
                 <select
+                  id="job-agent"
                   value={formAgentId}
                   onChange={(e) => setFormAgentId(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 >
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} (Last IP: {a.lastReportedIp || 'Never reported'})
+                      {a.name} (IPv4: {a.lastReportedIPv4 || 'none'}, IPv6: {a.lastReportedIPv6 || 'none'})
                     </option>
                   ))}
                 </select>
@@ -476,20 +541,30 @@ export default function DDNSJobsPage() {
             </div>
           )}
 
+          {formError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-start gap-1.5"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
+              <span>{formError}</span>
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
             <button
               type="button"
-              onClick={() => setCreateModalOpen(false)}
+              onClick={closeForm}
               className="px-4 py-2 text-xs font-medium rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || !selectedRecord || (formSourceMode === 'REMOTE_AGENT' && !formAgentId)}
               className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50"
             >
-              {isSubmitting ? 'Creating...' : 'Create Job'}
+              {isSubmitting ? 'Saving...' : editingJob ? 'Save Changes' : 'Create Job'}
             </button>
           </div>
         </form>

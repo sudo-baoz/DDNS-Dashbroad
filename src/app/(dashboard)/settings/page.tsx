@@ -384,13 +384,14 @@ function SettingsPageContent() {
           </div>
 
           {/* List of Agents */}
-          <div className="rounded-2xl bg-[#0c1322] border border-slate-800 overflow-hidden">
+          <div className="rounded-2xl bg-[#0c1322] border border-slate-800 overflow-x-auto">
             {agents.length > 0 ? (
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-900/60 border-b border-slate-800 text-slate-400 font-semibold">
                   <tr>
                     <th className="py-3 px-4">Agent Name</th>
-                    <th className="py-3 px-4">Last Reported IP</th>
+                    <th className="py-3 px-4">IPv4</th>
+                    <th className="py-3 px-4">IPv6</th>
                     <th className="py-3 px-4">Last Check-in</th>
                     <th className="py-3 px-4">Bound Jobs</th>
                     <th className="py-3 px-4 text-right">Actions</th>
@@ -400,9 +401,18 @@ function SettingsPageContent() {
                   {agents.map((agent) => (
                     <tr key={agent.id} className="hover:bg-slate-800/30">
                       <td className="py-3 px-4 font-semibold text-white">{agent.name}</td>
-                      <td className="py-3 px-4 font-mono text-cyan-400">
-                        {agent.lastReportedIp || 'Never reported'}
-                      </td>
+                      {[
+                        [agent.lastReportedIPv4, agent.lastReportedIPv4At],
+                        [agent.lastReportedIPv6, agent.lastReportedIPv6At],
+                      ].map(([ip, reportedAt], i) => (
+                        <td
+                          key={i}
+                          className={`py-3 px-4 font-mono whitespace-nowrap ${ip ? 'text-cyan-400' : 'text-slate-500'}`}
+                          title={reportedAt ? `Reported ${new Date(reportedAt).toLocaleString()}` : undefined}
+                        >
+                          {ip || 'Never reported'}
+                        </td>
+                      ))}
                       <td className="py-3 px-4 text-slate-400 font-mono text-[11px]">
                         {agent.lastSeenAt ? new Date(agent.lastSeenAt).toLocaleString() : 'Never'}
                       </td>

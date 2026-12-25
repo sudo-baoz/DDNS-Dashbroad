@@ -93,7 +93,9 @@ export default function ActivityLogsPage() {
           >
             <option value="ALL">All Event Types</option>
             <option value="DNS_UPDATE">DNS Update</option>
+            <option value="DNS_DRIFT">DNS Drift</option>
             <option value="IP_CHANGE">IP Change</option>
+            <option value="AGENT_REPORT">Agent Report</option>
             <option value="PROVIDER_CONNECT">Provider Connect</option>
             <option value="PROVIDER_ERROR">Provider Error</option>
             <option value="JOB_EXECUTE">Job Execution</option>

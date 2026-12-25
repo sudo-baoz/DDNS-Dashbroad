@@ -1,9 +1,12 @@
 import { test, expect } from '@playwright/test';
+import { resetInstance } from './support/instance';
+
+test.beforeEach(({ request }) => resetInstance(request));
 
 test.describe('PulseDNS Discord Webhook Notifications Suite', () => {
   test('Complete Discord Webhook Notification Lifecycle, Preview & History UI', async ({ page }) => {
     // 1. Navigate to Settings -> Notifications tab
-    await page.goto('http://localhost:3000/settings?tab=notifications');
+    await page.goto('/settings?tab=notifications');
     await expect(page).toHaveURL(/tab=notifications/);
 
     // Verify Tab is Active

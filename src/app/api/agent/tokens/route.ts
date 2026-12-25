@@ -12,6 +12,10 @@ export async function GET(req: NextRequest) {
       id: true,
       name: true,
       lastReportedIp: true,
+      lastReportedIPv4: true,
+      lastReportedIPv4At: true,
+      lastReportedIPv6: true,
+      lastReportedIPv6At: true,
       lastSeenAt: true,
       createdAt: true,
       _count: {

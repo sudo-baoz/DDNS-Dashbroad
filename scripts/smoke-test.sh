@@ -22,6 +22,31 @@ echo "Port: ${HOST_PORT}"
 echo "Container: ${CONTAINER_NAME}"
 echo "========================================================"
 
+wait_until_healthy() {
+  for i in $(seq 1 "${MAX_RETRIES}"); do
+    if curl -fs -o /dev/null "http://localhost:${HOST_PORT}/api/health"; then
+      echo ">>> Healthy on attempt ${i}"
+      return 0
+    fi
+    sleep "${RETRY_INTERVAL}"
+  done
+  echo "ERROR: Container did not become healthy: $1"
+  docker logs "${CONTAINER_NAME}"
+  exit 1
+}
+
+# Fail unless the agents API output contains the given text
+expect_agents() {
+  local agents
+  agents=$(curl -fsS "http://localhost:${HOST_PORT}/api/agent/tokens")
+  if [[ "${agents}" != *"$1"* ]]; then
+    echo "ERROR: expected $1 $2, got: ${agents}"
+    docker logs "${CONTAINER_NAME}"
+    exit 1
+  fi
+  echo ">>> Verified $1 $2"
+}
+
 # Cleanup function on script exit
 cleanup() {
   echo ""
@@ -116,6 +141,32 @@ else
   exit 1
 fi
 
+# Report both address families through the API, then check they persist
+AGENT_TOKEN=$(curl -fsS -X POST "http://localhost:${HOST_PORT}/api/agent/tokens" \
+  -H "Content-Type: application/json" -d '{"name":"smoke-agent"}' | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+curl -fsS -X POST "http://localhost:${HOST_PORT}/api/agent/update" \
+  -H "Authorization: Bearer ${AGENT_TOKEN}" -H "Content-Type: application/json" \
+  -d '{"ipv4":"192.0.2.10","ipv6":"2001:db8::10"}' | grep -q '"status":"NO_JOBS"'
+expect_agents '"lastReportedIPv4":"192.0.2.10"' "after the dual-stack report"
+expect_agents '"lastReportedIPv6":"2001:db8::10"' "after the dual-stack report"
+
+# The scheduler must be running without any browser connected
+WORKER_LIVE=0
+for i in $(seq 1 "${MAX_RETRIES}"); do
+  if curl -fsS "http://localhost:${HOST_PORT}/api/health" | grep -q '"worker":"active"'; then
+    WORKER_LIVE=1
+    break
+  fi
+  sleep "${RETRY_INTERVAL}"
+done
+LOGS=$(docker logs "${CONTAINER_NAME}" 2>&1)
+if [ "${WORKER_LIVE}" -ne 1 ] || [[ "${LOGS}" != *"Notification queue delivery worker started"* ]]; then
+  echo "ERROR: Background scheduler or notification worker is not running."
+  docker logs "${CONTAINER_NAME}"
+  exit 1
+fi
+echo ">>> Scheduler and notification worker are running"
+
 # ------------------------------------------------------------------------------
 # TEST 2: Container Restart & Migration Idempotency
 # ------------------------------------------------------------------------------
@@ -123,23 +174,20 @@ echo ""
 echo ">>> [TEST 2] Testing container restart & migration idempotency..."
 docker restart "${CONTAINER_NAME}"
 
-RESTART_HEALTHY=0
-for i in $(seq 1 "${MAX_RETRIES}"); do
-  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${HOST_PORT}/api/health" || true)
-  if [ "${HTTP_CODE}" = "200" ]; then
-    echo ">>> Restart health check succeeded on attempt ${i} (HTTP 200)"
-    RESTART_HEALTHY=1
-    break
-  fi
-  sleep "${RETRY_INTERVAL}"
-done
-
-if [ "${RESTART_HEALTHY}" -ne 1 ]; then
-  echo "ERROR: Container failed healthcheck after restart."
-  docker logs "${CONTAINER_NAME}"
-  exit 1
-fi
+wait_until_healthy "after restart"
+expect_agents '"lastReportedIPv6":"2001:db8::10"' "after restart"
 echo ">>> Container restart verified successfully."
+
+# Recreate the container on the same volume
+docker rm -f "${CONTAINER_NAME}" >/dev/null
+docker run -d \
+  --name "${CONTAINER_NAME}" \
+  -p "${HOST_PORT}:3000" \
+  -v "${TEST_DATA_DIR_FRESH}:/app/data" \
+  -e ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  "${IMAGE_NAME}"
+wait_until_healthy "after being recreated"
+expect_agents '"lastReportedIPv4":"192.0.2.10"' "after recreating the container"
 
 # Stop and remove container for Test 3
 docker stop "${CONTAINER_NAME}" >/dev/null 2>&1
@@ -158,20 +206,19 @@ if [ -f "${REPO_DIR}/backups/pulsedns_pre_migration.db" ]; then
   cp "${REPO_DIR}/backups/pulsedns_pre_migration.db" "${TEST_DATA_DIR_UPGRADE}/pulsedns.db"
 else
   echo ">>> Creating synthetic pre-migration database..."
-  docker run --rm -v "${TEST_DATA_DIR_UPGRADE}:/app/data" alpine sh -c "
-    apk add --no-cache sqlite >/dev/null 2>&1
-    sqlite3 /app/data/pulsedns.db \"
-      CREATE TABLE User (id TEXT PRIMARY KEY, username TEXT, passwordHash TEXT, createdAt DATETIME, updatedAt DATETIME);
-      INSERT INTO User VALUES ('u1', 'admin', 'hash', datetime('now'), datetime('now'));
-      CREATE TABLE Session (id TEXT PRIMARY KEY, userId TEXT, token TEXT, expiresAt DATETIME, createdAt DATETIME);
-      INSERT INTO Session VALUES ('s1', 'u1', 'tok1', datetime('now'), datetime('now'));
-      CREATE TABLE ProviderIntegration (id TEXT PRIMARY KEY, provider TEXT, name TEXT, encryptedCredentials TEXT, iv TEXT, tag TEXT, status TEXT, createdAt DATETIME, updatedAt DATETIME);
-      CREATE TABLE RemoteAgent (id TEXT PRIMARY KEY, name TEXT, tokenHash TEXT, createdAt DATETIME, updatedAt DATETIME);
-      INSERT INTO RemoteAgent VALUES ('a1', 'agent1', 'hash', datetime('now'), datetime('now'));
-      CREATE TABLE ApplicationSettings (id TEXT PRIMARY KEY DEFAULT 'default', dashboardName TEXT DEFAULT 'PulseDNS', timezone TEXT DEFAULT 'UTC', defaultTheme TEXT DEFAULT 'dark', defaultInterval INTEGER DEFAULT 300, ipv4SourceUrls TEXT DEFAULT '', ipv6SourceUrls TEXT DEFAULT '', requestTimeoutSec INTEGER DEFAULT 10, maxRetries INTEGER DEFAULT 3, workerHeartbeat DATETIME, updatedAt DATETIME);
-      INSERT INTO ApplicationSettings (id, dashboardName, updatedAt) VALUES ('default', 'PulseDNS', datetime('now'));
-    \"
-  "
+  # The original release's real schema, with rows for the login tables and one agent per IP family
+  {
+    cat "${REPO_DIR}/prisma/migrations/20261025000000_init/migration.sql"
+    cat <<'SQL'
+INSERT INTO User VALUES ('u1', 'admin', 'hash', datetime('now'), datetime('now'));
+INSERT INTO Session VALUES ('s1', 'u1', 'tok1', datetime('now'), datetime('now'));
+INSERT INTO RemoteAgent (id, name, tokenHash, lastReportedIp, updatedAt) VALUES
+  ('a4', 'agent4', 'hash4', '192.0.2.44', 1750000000000),
+  ('a6', 'agent6', 'hash6', '2001:db8::66', 1750000000000),
+  ('a0', 'agent0', 'hash0', NULL, 1750000000000);
+INSERT INTO ApplicationSettings (id, updatedAt) VALUES ('default', 1750000000000);
+SQL
+  } | docker run --rm -i -v "${TEST_DATA_DIR_UPGRADE}:/app/data" --entrypoint sqlite3 "${IMAGE_NAME}" /app/data/pulsedns.db
 fi
 
 echo ">>> Launching container with pre-migration volume..."
@@ -187,22 +234,10 @@ docker run -d \
   -e ENABLE_WORKER="true" \
   "${IMAGE_NAME}"
 
-UPGRADE_HEALTHY=0
-for i in $(seq 1 "${MAX_RETRIES}"); do
-  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${HOST_PORT}/api/health" || true)
-  if [ "${HTTP_CODE}" = "200" ]; then
-    echo ">>> Upgrade health check succeeded on attempt ${i} (HTTP 200)"
-    UPGRADE_HEALTHY=1
-    break
-  fi
-  sleep "${RETRY_INTERVAL}"
-done
-
-if [ "${UPGRADE_HEALTHY}" -ne 1 ]; then
-  echo "ERROR: Container failed to start on pre-migration database upgrade."
-  echo ">>> Dumping container logs:"
-  docker logs "${CONTAINER_NAME}"
-  exit 1
+wait_until_healthy "after upgrading the previous schema"
+if [ ! -f "${REPO_DIR}/backups/pulsedns_pre_migration.db" ]; then
+  expect_agents '"lastReportedIPv4":"192.0.2.44"' "after migrating a legacy IPv4 agent"
+  expect_agents '"lastReportedIPv6":"2001:db8::66"' "after migrating a legacy IPv6 agent"
 fi
 
 # Verify container logs do NOT contain prisma data loss warning

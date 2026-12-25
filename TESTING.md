@@ -4,61 +4,49 @@ This document describes the automated testing suites, testing principles, mock p
 
 ---
 
-## 1. Test Architecture Overview
+## 1. Overview
 
-```
-                      ┌────────────────────────────────────────┐
-                      │          PulseDNS Test Suite           │
-                      └────────────────────────────────────────┘
-                                    │
-           ┌────────────────────────┴────────────────────────┐
-           ▼                                                 ▼
-┌───────────────────────┐                         ┌───────────────────────┐
-│ Unit / Integration    │                         │ End-to-End (E2E)      │
-│ Framework: Vitest     │                         │ Framework: Playwright │
-└───────────────────────┘                         └───────────────────────┘
-  - IP Parser & Validator                           - Setup & Admin Creation
-  - Fallback IP Mirrors                             - Session Authentication
-  - AES-256-GCM Crypto                              - Navigation & Breadcrumbs
-  - Bcrypt Password Security                        - Theme Toggle (Dark/Light)
-  - Cloudflare v4 Adapter                           - Cloudflare Connection Modal
-  - DDNS Engine & Mutex Lock                        - Record & Job Modals
-  - Remote Agent Hashing                            - Remote Agent Generation
-                                                    - Remote IP Reporting API
-                                                    - Multi-Viewport Screenshots
-```
+| Suite | Command | What it covers |
+|---|---|---|
+| Unit, integration, migration, regression | `npm run test` | Vitest, real SQLite, real API route handlers, real Bash and Python agents |
+| End-to-end | `npm run test:e2e` | Playwright against the production build, desktop and mobile |
+| Container | `./scripts/smoke-test.sh <image> <port>` | Startup, scheduler, restart, recreation and schema upgrade |
+
+No suite contacts Cloudflare, Discord or public IP services. `test-support/stub-services.cjs` is an HTTP server that stands in for them, and `test-support/reroute-fetch.cjs` sends the app's outgoing requests to it. A passing run therefore shows that PulseDNS behaves correctly against that stand-in, not that the real services were reached.
 
 ---
 
 ## 2. Unit & Integration Testing (Vitest)
 
-Unit tests run in an isolated Node.js environment without modifying external Cloudflare DNS records:
-
-- `src/__tests__/ip-detector.test.ts`: Verifies standard, compressed, and loopback IPv4/IPv6 addresses, checks invalid IP rejections, and tests network fallback mirror logic.
-- `src/__tests__/crypto.test.ts`: Tests AES-256-GCM encryption roundtrips, ensures tampering detection triggers an error, and checks SHA-256 hashing stability.
-- `src/__tests__/auth.test.ts`: Tests password salting and bcrypt verification.
-- `src/__tests__/cloudflare.test.ts`: Tests official Cloudflare API responses including token verification, zone enumerations, record creation, PATCH updates preserving proxies, and HTTP 429 rate limit errors.
-
-### Running Vitest
 ```bash
 npm run test
 ```
+
+Requires Python 3, Bash and curl on the `PATH`. Every test file gets its own migrated SQLite database in the system temp directory, so your development database is never used.
+
+| File in `src/__tests__/` | Covers |
+|---|---|
+| `agent-api.test.ts` | Agent endpoint: IPv4/IPv6 separation, legacy payloads, response contract |
+| `agent-clients.test.ts` | The shipped agent scripts, run as processes: output, exit codes, payloads |
+| `ddns-engine.test.ts` | Change detection, forced updates, locking, outages, reconciliation |
+| `jobs-api.test.ts` | Job validation and transaction rollback |
+| `digest-and-queue.test.ts` | Digest periods, enqueueing, retries, recovery after a restart |
+| `legacy-upgrade.test.ts`, `migrations.test.ts` | Upgrading existing databases and creating new ones |
+| `docs.test.ts` | Commands and settings named in the documentation exist |
+| `ip-detector`, `crypto`, `cloudflare`, `notifications`, `homelab-security` | The underlying libraries |
 
 ---
 
 ## 3. End-to-End Browser Testing (Playwright)
 
-Playwright runs against the live server across two core device configurations:
-1. **Desktop Chrome**: `1440x900`
-2. **Mobile Chrome**: `390x844`
-
-- `e2e/pulsedns.spec.ts`: Executes the complete administrator lifecycle: initial master setup, login, dashboard rendering, navigation across all 6 pages, agent token creation, remote IP update dispatch via HTTP POST, and audit log verification.
-- `e2e/modals-and-forms.spec.ts`: Interactively opens the Cloudflare connection modal, types an invalid token, verifies the real Cloudflare `[6003] Invalid request headers` response, tests modal dismissals, and validates DDNS Job creation forms.
-
-### Running Playwright Tests
 ```bash
+npx playwright install chromium   # once
 npm run test:e2e
 ```
+
+This builds the app and starts it on port 3100 with its own database (`prisma/e2e.db`) and the stub services on port 4010. It does not reuse or change a running instance. Specs run at `1440x900` and `390x844`; `ddns-lifecycle.spec.ts` also checks the layout at 375, 390, 768, 1440 and 1920 pixels wide.
+
+To repeat a run without rebuilding, use `npx playwright test`. Failed runs leave a trace and a screenshot in `test-results/`.
 
 ---
 
@@ -76,6 +64,6 @@ PulseDNS includes an automated visual snapshot generator that captures screensho
 
 ### Capturing Screenshots
 ```bash
-npx playwright test e2e/screenshots.spec.ts --project="Desktop Chrome"
+npm run build && npm run screenshots
 ```
 All images are exported to the `./screenshots` directory for visual review.
