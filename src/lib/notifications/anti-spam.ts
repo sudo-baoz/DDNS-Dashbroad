@@ -8,6 +8,16 @@ const SEVERITY_LEVELS: Record<NotificationSeverity, number> = {
   SUCCESS: 1,
 };
 
+function providerStateKey(provider?: string): string {
+  return `provider:${(provider || 'cloudflare').toLowerCase()}:connection`;
+}
+
+/** Whether an unrecovered outage is currently recorded for this provider. */
+export async function isProviderDown(provider: string): Promise<boolean> {
+  const state = await prisma.notificationState.findUnique({ where: { key: providerStateKey(provider) } });
+  return state?.state === 'DOWN';
+}
+
 export interface AntiSpamDecision {
   shouldSend: boolean;
   reason?: string;
@@ -142,7 +152,7 @@ export async function evaluateAntiSpam(
 
   // 4. Provider Connection Lost / Recovered State Machine
   if (event.type === 'PROVIDER_CONNECTION_LOST') {
-    const stateKey = `provider:${event.provider || 'cloudflare'}:connection`;
+    const stateKey = providerStateKey(event.provider);
     const currentState = await prisma.notificationState.findUnique({
       where: { key: stateKey },
     });
@@ -202,12 +212,16 @@ export async function evaluateAntiSpam(
   }
 
   if (event.type === 'PROVIDER_CONNECTION_RECOVERED') {
-    const stateKey = `provider:${event.provider || 'cloudflare'}:connection`;
+    const stateKey = providerStateKey(event.provider);
     const currentState = await prisma.notificationState.findUnique({
       where: { key: stateKey },
     });
 
     if (!currentState || currentState.state !== 'DOWN') {
+      // errorThreshold counts consecutive failures, so a success restarts the count
+      if (currentState?.failureCount) {
+        await prisma.notificationState.update({ where: { key: stateKey }, data: { failureCount: 0 } });
+      }
       // Not currently recorded as DOWN, no recovery alert needed
       return {
         shouldSend: false,

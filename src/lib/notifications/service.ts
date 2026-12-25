@@ -7,9 +7,17 @@ import {
 } from './types';
 import { validateDiscordWebhookUrl, maskWebhookUrl, sanitizeLogMessage } from './ssrf';
 import { buildDiscordEmbed, buildTestWebhookPayload, buildWebhookPayload } from './embed-builder';
-import { evaluateAntiSpam } from './anti-spam';
+import { evaluateAntiSpam, isProviderDown } from './anti-spam';
 import { enqueueNotification } from './queue';
 import { discordClient } from './discord-client';
+
+const HOUR_MS = 60 * 60 * 1000;
+
+function digestWindow(schedule: string) {
+  return schedule === 'weekly'
+    ? { ms: 7 * 24 * HOUR_MS, label: '7d', description: 'Weekly summary of the last 7 days.' }
+    : { ms: 24 * HOUR_MS, label: '24h', description: 'Daily summary of the last 24 hours.' };
+}
 
 export class NotificationService {
   /**
@@ -21,8 +29,11 @@ export class NotificationService {
     });
 
     if (!settings) {
-      settings = await prisma.notificationSetting.create({
-        data: {
+      // Upsert: several first events can get here at the same time
+      settings = await prisma.notificationSetting.upsert({
+        where: { id: 'default' },
+        update: {},
+        create: {
           id: 'default',
           enabled: false,
           provider: 'discord',
@@ -157,6 +168,7 @@ export class NotificationService {
    * Dispatch an event to the notification subsystem.
    * This evaluates anti-spam, builds embeds, and enqueues to the persistent outbox.
    * NEVER throws or blocks caller execution.
+   * Resolves true only once the event is stored in the outbox; that is not yet delivery to Discord.
    */
   async dispatch(event: NotificationEvent): Promise<boolean> {
     try {
@@ -215,6 +227,7 @@ export class NotificationService {
         description: embed.description || event.description,
         domain: event.domain,
         payload,
+        idempotencyKey: event.idempotencyKey,
       });
 
       return true;
@@ -297,56 +310,84 @@ export class NotificationService {
   }
 
   /**
-   * Generate periodic status digest.
+   * Enqueue the periodic digest when one is due.
+   *
+   * Each digest covers exactly [end - window, end), and the next window starts where the previous
+   * one ended, so nothing is counted twice. `lastSummaryAt` stores the end of the last window that
+   * reached the outbox. It is left alone when enqueueing fails, so the next check tries again, and
+   * the window end doubles as idempotency key, so overlapping checks or a restart cannot enqueue it twice.
    */
-  async generatePeriodicDigest(): Promise<boolean> {
+  async generatePeriodicDigest(now: Date = new Date()): Promise<boolean> {
     try {
       const { settings } = await this.getSettings();
       if (!settings.enabled || !settings.periodicSummaryEnabled) {
         return false;
       }
 
-      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const window = digestWindow(settings.periodicSummarySchedule);
+      const last = settings.lastSummaryAt?.getTime();
+      const elapsedWindows = last === undefined ? 0 : Math.floor((now.getTime() - last) / window.ms);
+      if (last !== undefined && elapsedWindows < 1) return false;
 
-      const [managedZones, activeJobs, executions, ipChanges, providers] = await Promise.all([
-        prisma.dnsZone.count(),
-        prisma.ddnsJob.count({ where: { enabled: true } }),
-        prisma.ddnsExecution.findMany({
-          where: { executedAt: { gte: since } },
-          select: { status: true },
-        }),
-        prisma.ipHistory.count({
-          where: { changedAt: { gte: since } },
-        }),
-        prisma.providerIntegration.findMany({
-          select: { name: true, provider: true },
-        }),
-      ]);
+      // The first digest ends on the quarter hour so that concurrent first runs agree on the key
+      const quarterHour = HOUR_MS / 4;
+      const end = new Date(
+        last === undefined
+          ? Math.floor(now.getTime() / quarterHour) * quarterHour
+          : last + elapsedWindows * window.ms
+      );
+      const start = new Date(end.getTime() - window.ms);
+      const executedAt = { gte: start, lt: end };
 
-      const successfulUpdates = executions.filter((e: { status: string }) => e.status === 'SUCCESS').length;
-      const failedUpdates = executions.filter((e: { status: string }) => e.status === 'FAILED').length;
-      const providerHealth = providers.length > 0 ? `${providers.length} Connected` : 'None';
+      const [managedDomains, activeJobs, successfulUpdates, failedUpdates, ipChanges, providers] =
+        await Promise.all([
+          prisma.dnsZone.count(),
+          prisma.ddnsJob.count({ where: { enabled: true } }),
+          prisma.ddnsExecution.count({ where: { executedAt, status: 'SUCCESS' } }),
+          prisma.ddnsExecution.count({ where: { executedAt, status: 'FAILED' } }),
+          prisma.ipHistory.count({ where: { changedAt: executedAt } }),
+          prisma.providerIntegration.findMany({
+            select: { provider: true, status: true, lastVerifiedAt: true },
+          }),
+        ]);
 
-      const event: NotificationEvent = {
+      // A saved integration proves nothing: count it as verified only after a successful API call
+      // within the window and with no outage open
+      const verified = await Promise.all(
+        providers.map(
+          async (p) =>
+            p.status === 'CONNECTED' &&
+            p.lastVerifiedAt !== null &&
+            p.lastVerifiedAt >= start &&
+            !(await isProviderDown(p.provider))
+        )
+      );
+      const verifiedCount = verified.filter(Boolean).length;
+      const providerHealth =
+        providers.length > 0 ? `${verifiedCount} of ${providers.length} verified` : 'None configured';
+
+      const enqueued = await this.dispatch({
         type: 'PERIODIC_SUMMARY',
         severity: 'INFO',
         title: '📊 PulseDNS Status Digest',
-        description: '24-hour DDNS monitoring digest.',
+        description: window.description,
         metadata: {
-          managedDomains: managedZones,
+          managedDomains,
           activeJobs,
           successfulUpdates,
           failedUpdates,
           ipChanges,
           providerHealth,
+          periodLabel: window.label,
         },
-      };
-
-      await this.dispatch(event);
+        timestamp: end,
+        idempotencyKey: `digest:${settings.periodicSummarySchedule}:${end.toISOString()}`,
+      });
+      if (!enqueued) return false;
 
       await prisma.notificationSetting.update({
         where: { id: 'default' },
-        data: { lastSummaryAt: new Date() },
+        data: { lastSummaryAt: end },
       });
 
       return true;

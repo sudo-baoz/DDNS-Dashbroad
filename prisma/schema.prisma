@@ -51,6 +51,8 @@ model DnsRecord {
   isManaged        Boolean             @default(false)
   lastDetectedIp   String?
   lastUpdatedAt    DateTime?
+  nextReconcileAt  DateTime?           // When to next compare with the provider; null = due now
+  reconcileError   String?             // Set while the record is missing at the provider
   createdAt        DateTime            @default(now())
   updatedAt        DateTime            @updatedAt
   provider         ProviderIntegration @relation(fields: [providerId], references: [id], onDelete: Cascade)
@@ -63,7 +65,11 @@ model RemoteAgent {
   id             String    @id @default(cuid())
   name           String
   tokenHash      String    @unique // SHA-256 hash of agent bearer token
-  lastReportedIp String?
+  lastReportedIp String?   // Deprecated: latest report of either family, kept for older clients and rollback
+  lastReportedIPv4   String?
+  lastReportedIPv4At DateTime?
+  lastReportedIPv6   String?
+  lastReportedIPv6At DateTime?
   lastSeenAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -79,7 +85,7 @@ model DdnsJob {
   remoteAgentId    String?
   intervalSeconds  Int             @default(300)
   enabled          Boolean         @default(true)
-  status           String          @default("IDLE") // "IDLE", "RUNNING", "SUCCESS", "FAILED"
+  status           String          @default("IDLE") // "IDLE", "SUCCESS", "FAILED", "WAITING_FOR_IP"
   lastExecutionAt  DateTime?
   nextExecutionAt  DateTime?
   lastError        String?

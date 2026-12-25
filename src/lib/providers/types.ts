@@ -1,3 +1,11 @@
+/** Failure reported by (or while reaching) a DNS provider. `status` is absent for network errors. */
+export class ProviderApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+    this.name = 'ProviderApiError';
+  }
+}
+
 export interface ProviderCapabilities {
   supportsIPv4: boolean;
   supportsIPv6: boolean;

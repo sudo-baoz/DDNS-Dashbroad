@@ -27,6 +27,7 @@ export interface EmbedBuilderOptions {
 export function formatIp(ip?: string | null, includeIp: boolean = true): string {
   if (!ip) return 'N/A';
   if (includeIp) return ip;
+  if (ip.includes(', ')) return ip.split(', ').map((part) => formatIp(part, false)).join(', ');
 
   // Mask IPv4: 203.0.113.20 -> 203.0.***.***
   if (ip.includes('.')) {
@@ -224,9 +225,10 @@ export function buildDiscordEmbed(
 
     case 'PERIODIC_SUMMARY':
       title = '📊 PulseDNS Status Digest';
-      description = 'Periodic summary of DDNS monitoring activities.';
+      description = event.description;
       color = DISCORD_COLORS.PURPLE;
       if (event.metadata) {
+        const period = event.metadata.periodLabel || '24h';
         if (event.metadata.managedDomains !== undefined) {
           fields.push({ name: 'Managed Domains', value: `${event.metadata.managedDomains}`, inline: true });
         }
@@ -234,13 +236,13 @@ export function buildDiscordEmbed(
           fields.push({ name: 'Active Jobs', value: `${event.metadata.activeJobs}`, inline: true });
         }
         if (event.metadata.successfulUpdates !== undefined) {
-          fields.push({ name: 'Successful Updates (24h)', value: `${event.metadata.successfulUpdates}`, inline: true });
+          fields.push({ name: `Successful Updates (${period})`, value: `${event.metadata.successfulUpdates}`, inline: true });
         }
         if (event.metadata.failedUpdates !== undefined) {
-          fields.push({ name: 'Failed Updates (24h)', value: `${event.metadata.failedUpdates}`, inline: true });
+          fields.push({ name: `Failed Updates (${period})`, value: `${event.metadata.failedUpdates}`, inline: true });
         }
         if (event.metadata.ipChanges !== undefined) {
-          fields.push({ name: 'IP Changes Detected', value: `${event.metadata.ipChanges}`, inline: true });
+          fields.push({ name: `IP Changes (${period})`, value: `${event.metadata.ipChanges}`, inline: true });
         }
         if (event.metadata.providerHealth !== undefined) {
           fields.push({ name: 'Provider Status', value: `${event.metadata.providerHealth}`, inline: true });

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { logAudit } from '@/lib/audit';
+import { JobConfigError, jobErrorResponse, resolveJobTarget, updateJobSchema } from '@/lib/job-config';
 import { notificationService } from '@/lib/notifications';
 
 export async function GET(
@@ -36,31 +37,37 @@ export async function PATCH(
   { params }: { params: { id: string } }
 ) {
   try {
-    const body = await req.json();
-    const { name, enabled, intervalSeconds, sourceMode, remoteAgentId, ipVersion } = body;
+    const input = updateJobSchema.parse(await req.json().catch(() => null));
+    const { enabled, name, intervalSeconds, ...target } = input;
 
-    const currentJob = await prisma.ddnsJob.findUnique({
-      where: { id: params.id },
-      include: { record: true },
-    });
+    const { job, currentJob } = await prisma.$transaction(async (tx) => {
+      const currentJob = await tx.ddnsJob.findUnique({
+        where: { id: params.id },
+        include: { record: true },
+      });
+      if (!currentJob) throw new JobConfigError('Job not found.', 404);
 
-    if (!currentJob) {
-      return NextResponse.json({ error: 'Job not found.' }, { status: 404 });
-    }
+      // Validate the job as it will be after the update. The one exception: a job that is already
+      // invalid (e.g. its agent was deleted) can still be paused or renamed while paused.
+      const isTargetTouched = Object.values(target).some((value) => value !== undefined);
+      const willBeEnabled = enabled ?? currentJob.enabled;
+      let targetData = {};
+      if (isTargetTouched || willBeEnabled) {
+        const { record, ...resolved } = await resolveJobTarget(tx, {
+          recordId: currentJob.recordId,
+          ipVersion: target.ipVersion ?? currentJob.ipVersion,
+          sourceMode: target.sourceMode ?? currentJob.sourceMode,
+          remoteAgentId:
+            target.remoteAgentId === undefined ? currentJob.remoteAgentId : target.remoteAgentId,
+        });
+        targetData = resolved;
+      }
 
-    const updateData: any = {};
-    if (name) updateData.name = name.trim();
-    if (typeof enabled === 'boolean') updateData.enabled = enabled;
-    if (intervalSeconds) updateData.intervalSeconds = Math.max(30, parseInt(intervalSeconds, 10));
-    if (sourceMode) {
-      updateData.sourceMode = sourceMode;
-      updateData.remoteAgentId = sourceMode === 'REMOTE_AGENT' ? remoteAgentId : null;
-    }
-    if (ipVersion) updateData.ipVersion = ipVersion;
-
-    const job = await prisma.ddnsJob.update({
-      where: { id: params.id },
-      data: updateData,
+      const job = await tx.ddnsJob.update({
+        where: { id: params.id },
+        data: { name, enabled, intervalSeconds, ...targetData },
+      });
+      return { job, currentJob };
     });
 
     await logAudit({
@@ -89,10 +96,7 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, job });
   } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message || 'Failed to update job.' },
-      { status: 500 }
-    );
+    return jobErrorResponse(err, 'Failed to update job.');
   }
 }
 
@@ -122,9 +126,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message || 'Failed to delete job.' },
-      { status: 500 }
-    );
+    return jobErrorResponse(err, 'Failed to delete job.');
   }
 }

@@ -9,6 +9,7 @@ describe('PulseDNS Database Migration & Data Preservation', () => {
   const backupDbPath = path.resolve(process.cwd(), 'backups', 'pulsedns_pre_migration.db');
 
   beforeAll(() => {
+    fs.rmSync(testDir, { recursive: true, force: true }); // left behind by an interrupted run
     fs.mkdirSync(testDir, { recursive: true });
   });
 
@@ -21,50 +22,14 @@ describe('PulseDNS Database Migration & Data Preservation', () => {
     if (fs.existsSync(backupDbPath)) {
       fs.copyFileSync(backupDbPath, upgradedDbFile);
     } else {
-      // Create representative pre-migration database with User, Session, Provider, and RemoteAgent
+      // Create representative pre-migration database from the original schema, with User, Session and RemoteAgent rows
       const tempPrisma = new PrismaClient({
         datasources: { db: { url: `file:${upgradedDbFile}` } },
       });
-      await tempPrisma.$executeRawUnsafe(`
-        CREATE TABLE "User" (
-          "id" TEXT NOT NULL PRIMARY KEY,
-          "username" TEXT NOT NULL,
-          "passwordHash" TEXT NOT NULL,
-          "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          "updatedAt" DATETIME NOT NULL
-        );
-      `);
-      await tempPrisma.$executeRawUnsafe(`
-        CREATE TABLE "Session" (
-          "id" TEXT NOT NULL PRIMARY KEY,
-          "userId" TEXT NOT NULL,
-          "token" TEXT NOT NULL,
-          "expiresAt" DATETIME NOT NULL,
-          "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      await tempPrisma.$executeRawUnsafe(`
-        CREATE TABLE "ProviderIntegration" (
-          "id" TEXT NOT NULL PRIMARY KEY,
-          "provider" TEXT NOT NULL,
-          "name" TEXT NOT NULL,
-          "encryptedCredentials" TEXT NOT NULL,
-          "iv" TEXT NOT NULL,
-          "tag" TEXT NOT NULL,
-          "status" TEXT NOT NULL DEFAULT 'CONNECTED',
-          "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          "updatedAt" DATETIME NOT NULL
-        );
-      `);
-      await tempPrisma.$executeRawUnsafe(`
-        CREATE TABLE "RemoteAgent" (
-          "id" TEXT NOT NULL PRIMARY KEY,
-          "name" TEXT NOT NULL,
-          "tokenHash" TEXT NOT NULL,
-          "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          "updatedAt" DATETIME NOT NULL
-        );
-      `);
+      const initSql = fs.readFileSync('prisma/migrations/20261025000000_init/migration.sql', 'utf8');
+      for (const statement of initSql.split(';').filter((part) => part.trim())) {
+        await tempPrisma.$executeRawUnsafe(statement);
+      }
       await tempPrisma.$executeRawUnsafe(`
         INSERT INTO "User" ("id", "username", "passwordHash", "updatedAt") VALUES ('u1', 'admin', 'hash123', CURRENT_TIMESTAMP);
       `);

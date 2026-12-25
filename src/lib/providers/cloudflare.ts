@@ -1,5 +1,6 @@
 import {
   DNSProviderAdapter,
+  ProviderApiError,
   ProviderCapabilities,
   ValidationResult,
   ConnectionTestResult,
@@ -10,6 +11,7 @@ import {
 } from './types';
 
 const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
+const REQUEST_TIMEOUT_MS = 10_000;
 
 interface CloudflareApiResponse<T> {
   success: boolean;
@@ -60,25 +62,29 @@ export class CloudflareAdapter implements DNSProviderAdapter {
     let res: Response;
     try {
       res = await fetch(url, {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         ...options,
         headers,
       });
     } catch (networkErr: any) {
-      throw new Error(`Cloudflare network error: ${networkErr.message || 'Connection failed'}`);
+      throw new ProviderApiError(`Cloudflare network error: ${networkErr.message || 'Connection failed'}`);
     }
 
     let data: CloudflareApiResponse<T>;
     try {
       data = await res.json();
     } catch {
-      throw new Error(`Cloudflare API returned invalid response (HTTP ${res.status})`);
+      throw new ProviderApiError(
+        `Cloudflare API returned invalid response (HTTP ${res.status})`,
+        res.status
+      );
     }
 
     if (!data.success) {
       const errorMsg =
         data.errors?.map((e) => `[${e.code}] ${e.message}`).join(', ') ||
         `Cloudflare API error (HTTP ${res.status})`;
-      throw new Error(errorMsg);
+      throw new ProviderApiError(errorMsg, res.status);
     }
 
     return data.result;

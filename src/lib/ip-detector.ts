@@ -44,6 +44,32 @@ export function isValidIPv6(ip: string): boolean {
   return false;
 }
 
+export type IpVersion = 'IPv4' | 'IPv6';
+
+export function getIpVersion(ip: string): IpVersion | null {
+  if (isValidIPv4(ip)) return 'IPv4';
+  if (isValidIPv6(ip)) return 'IPv6';
+  return null;
+}
+
+/**
+ * Canonical text form, so equivalent IPv6 spellings compare equal
+ * (2001:DB8:0:0::1 and 2001:db8::1). Unparseable input is returned trimmed and lowercased.
+ */
+export function normalizeIp(ip: string): string {
+  const trimmed = ip.trim().toLowerCase();
+  if (!net.isIPv6(trimmed)) return trimmed;
+  try {
+    return new URL(`http://[${trimmed}]`).hostname.slice(1, -1);
+  } catch {
+    return trimmed; // zone-scoped addresses (fe80::1%eth0) are not valid in URLs
+  }
+}
+
+export function isSameIp(a: string, b: string): boolean {
+  return normalizeIp(a) === normalizeIp(b);
+}
+
 export interface IPDetectionResult {
   ip: string | null;
   serviceUsed: string | null;

@@ -96,6 +96,8 @@ export interface NotificationEvent {
   outageDurationSeconds?: number;
   metadata?: Record<string, any>;
   timestamp?: Date;
+  /** Overrides the default time-bucketed deduplication key of the delivery queue. */
+  idempotencyKey?: string;
 }
 
 export interface NotificationProvider {

@@ -17,6 +17,7 @@ services:
       - DATABASE_URL=file:/app/data/pulsedns.db
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       - ENABLE_WORKER=true
+      - DNS_RECONCILE_INTERVAL_MINUTES=${DNS_RECONCILE_INTERVAL_MINUTES:-30}
       - TRUSTED_ORIGINS=${TRUSTED_ORIGINS:-}
     volumes:
       # Persistent SQLite database and WAL files

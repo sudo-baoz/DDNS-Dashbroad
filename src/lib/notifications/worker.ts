@@ -2,6 +2,7 @@ import prisma from '../prisma';
 import { discordClient } from './discord-client';
 import {
   getPendingDeliveries,
+  recoverInterruptedDeliveries,
   markDeliverySending,
   markDeliverySuccess,
   markDeliveryRetry,
@@ -145,7 +146,9 @@ export function startNotificationWorker(intervalMs: number = 5000) {
   console.log('[PulseDNS] Notification queue delivery worker started.');
 
   // Run immediate first check
-  processNotificationQueueBatch().catch(() => {});
+  recoverInterruptedDeliveries()
+    .catch((err) => console.error('[NotificationWorker] Could not requeue interrupted deliveries:', err))
+    .then(processNotificationQueueBatch);
 
   // Poll queue every intervalMs (default 5s)
   workerInterval = setInterval(async () => {

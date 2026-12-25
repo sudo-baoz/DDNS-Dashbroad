@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { logAudit } from '@/lib/audit';
+import { createJobSchema, jobErrorResponse, resolveJobTarget } from '@/lib/job-config';
 
 export async function GET(req: NextRequest) {
   const jobs = await prisma.ddnsJob.findMany({
@@ -15,7 +16,8 @@ export async function GET(req: NextRequest) {
         select: {
           id: true,
           name: true,
-          lastReportedIp: true,
+          lastReportedIPv4: true,
+          lastReportedIPv6: true,
           lastSeenAt: true,
         },
       },
@@ -33,53 +35,26 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
 
   try {
-    const body = await req.json();
-    const {
-      name,
-      recordId,
-      ipVersion = 'IPv4',
-      sourceMode = 'SERVER_IP',
-      remoteAgentId,
-      intervalSeconds = 300,
-      enabled = true,
-    } = body;
+    const input = createJobSchema.parse(await req.json().catch(() => null));
 
-    if (!name || !recordId) {
-      return NextResponse.json(
-        { error: 'Job name and target DNS record are required.' },
-        { status: 400 }
-      );
-    }
-
-    const record = await prisma.dnsRecord.findUnique({
-      where: { id: recordId },
-    });
-
-    if (!record) {
-      return NextResponse.json({ error: 'Target DNS record not found.' }, { status: 404 });
-    }
-
-    // Mark record as managed
-    await prisma.dnsRecord.update({
-      where: { id: recordId },
-      data: { isManaged: true },
-    });
-
-    const job = await prisma.ddnsJob.create({
-      data: {
-        name: name.trim(),
-        recordId,
-        ipVersion,
-        sourceMode,
-        remoteAgentId: sourceMode === 'REMOTE_AGENT' ? remoteAgentId : null,
-        intervalSeconds: Math.max(30, parseInt(intervalSeconds, 10) || 300),
-        enabled: !!enabled,
-        nextExecutionAt: new Date(), // run promptly
-      },
-      include: {
-        record: true,
-        remoteAgent: true,
-      },
+    const { job, record } = await prisma.$transaction(async (tx) => {
+      const { record, ...target } = await resolveJobTarget(tx, input);
+      const job = await tx.ddnsJob.create({
+        data: {
+          ...target,
+          name: input.name,
+          recordId: record.id,
+          intervalSeconds: input.intervalSeconds,
+          enabled: input.enabled,
+          nextExecutionAt: new Date(), // run promptly
+        },
+      });
+      await tx.dnsRecord.update({ where: { id: record.id }, data: { isManaged: true } });
+      const created = await tx.ddnsJob.findUniqueOrThrow({
+        where: { id: job.id },
+        include: { record: true, remoteAgent: true },
+      });
+      return { job: created, record };
     });
 
     await logAudit({
@@ -91,9 +66,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true, job });
   } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message || 'Failed to create DDNS job.' },
-      { status: 500 }
-    );
+    return jobErrorResponse(err, 'Failed to create DDNS job.');
   }
 }
