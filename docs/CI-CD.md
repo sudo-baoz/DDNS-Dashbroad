@@ -135,6 +135,9 @@ A build succeeding does not guarantee the container operates properly at runtime
    - Polls `/api/health` up to 30s.
    - Validates JSON output: `{"status":"healthy","database":"connected","worker":"active"}`.
    - Verifies root HTTP response (`HTTP 200`).
+   - Reports a dual-stack agent address and checks that it survives a restart and container recreation.
+   - Checks that the scheduler and notification worker run without a browser.
+   - Upgrades a database with the original schema and checks the migrated agent addresses.
    - Dumps container logs if any check fails.
    - Cleans up and removes the test container on completion.
 
@@ -157,7 +160,8 @@ npm run test
 
 ### 3. Playwright End-to-End Tests
 ```bash
-npx playwright test e2e/pulsedns.spec.ts e2e/modals-and-forms.spec.ts
+npx playwright install chromium
+npm run test:e2e
 ```
 
 ### 4. Docker Build & Smoke Test
