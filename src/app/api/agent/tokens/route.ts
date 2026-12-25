@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { generateRandomToken, hashToken } from '@/lib/crypto';
 import { logAudit } from '@/lib/audit';
+import { agentStatus } from '@/lib/agent-status';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,11 +24,19 @@ export async function GET(req: NextRequest) {
           jobs: true,
         },
       },
+      jobs: {
+        select: { id: true, name: true, ipVersion: true, enabled: true, status: true, lastError: true, intervalSeconds: true },
+      },
     },
     orderBy: { createdAt: 'desc' },
   });
 
-  return NextResponse.json({ agents });
+  return NextResponse.json({
+    agents: agents.map((agent) => ({
+      ...agent,
+      status: agentStatus(agent.lastSeenAt, agent.jobs.filter((j) => j.enabled).map((j) => j.intervalSeconds)),
+    })),
+  });
 }
 
 export async function POST(req: NextRequest) {

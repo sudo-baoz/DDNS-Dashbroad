@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
       ];
     }
 
-    const [total, items] = await Promise.all([
+    const [total, items, byStatus] = await Promise.all([
       prisma.notificationDelivery.count({ where }),
       prisma.notificationDelivery.findMany({
         where,
@@ -38,6 +38,7 @@ export async function GET(req: NextRequest) {
         skip: (page - 1) * limit,
         take: limit,
       }),
+      prisma.notificationDelivery.groupBy({ by: ['status'], _count: true }), // unfiltered, for the overview
     ]);
 
     const sanitizedDeliveries = items.map((item) => ({
@@ -61,6 +62,7 @@ export async function GET(req: NextRequest) {
       success: true,
       deliveries: sanitizedDeliveries,
       total,
+      counts: Object.fromEntries(byStatus.map((s) => [s.status, s._count])),
       page,
       limit,
       totalPages: Math.ceil(total / limit),

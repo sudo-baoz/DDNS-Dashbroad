@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { logAudit } from '@/lib/audit';
+import { publicAgent, publicProvider } from '@/lib/public-select';
 import { createJobSchema, jobErrorResponse, resolveJobTarget } from '@/lib/job-config';
 
 export async function GET(req: NextRequest) {
@@ -9,18 +10,10 @@ export async function GET(req: NextRequest) {
       record: {
         include: {
           zone: true,
-          provider: true,
+          provider: publicProvider,
         },
       },
-      remoteAgent: {
-        select: {
-          id: true,
-          name: true,
-          lastReportedIPv4: true,
-          lastReportedIPv6: true,
-          lastSeenAt: true,
-        },
-      },
+      remoteAgent: publicAgent,
       executions: {
         take: 5,
         orderBy: { executedAt: 'desc' },
@@ -52,7 +45,7 @@ export async function POST(req: NextRequest) {
       await tx.dnsRecord.update({ where: { id: record.id }, data: { isManaged: true } });
       const created = await tx.ddnsJob.findUniqueOrThrow({
         where: { id: job.id },
-        include: { record: true, remoteAgent: true },
+        include: { record: true, remoteAgent: publicAgent },
       });
       return { job: created, record };
     });

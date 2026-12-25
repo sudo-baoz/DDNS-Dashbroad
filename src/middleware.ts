@@ -11,6 +11,15 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(url, 307);
   }
 
+  // Settings tabs that became pages of their own; old links and bookmarks keep working
+  const tab = req.nextUrl.searchParams.get('tab');
+  if (pathname === '/settings' && (tab === 'agents' || tab === 'notifications')) {
+    const url = req.nextUrl.clone();
+    url.pathname = `/${tab}`;
+    url.searchParams.delete('tab');
+    return NextResponse.redirect(url, 307);
+  }
+
   // 2. Validate Origin & CSRF for state-changing API requests (excluding remote agent reporting)
   if (pathname.startsWith('/api/') && !pathname.startsWith('/api/agent/update')) {
     const check = validateStateChangeOrigin(req);
