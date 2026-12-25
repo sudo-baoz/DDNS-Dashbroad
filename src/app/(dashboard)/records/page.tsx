@@ -1,524 +1,479 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
-import {
-  Layers,
-  Search,
-  Plus,
-  RefreshCw,
-  CheckCircle2,
-  AlertCircle,
-  Cloud,
-  CloudOff,
-  History,
-  Trash2,
-  Play,
-  ArrowRight,
-  Filter,
-} from 'lucide-react';
-import { Modal } from '@/components/Modal';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { useToast } from '@/components/ToastProvider';
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { Cloud, CloudOff, Columns3, Download, Ellipsis, Info, ListTree, Pencil, Play, Plus, RefreshCw, Timer, Trash2 } from 'lucide-react';
+import { api, useInvalidate, useRecords, useStats, useZones, type DnsRecord } from '@/lib/queries';
+import { downloadCsv, formatTtl } from '@/lib/format';
+import { usePersisted } from '@/lib/use-persisted';
+import { useSubmit } from '@/lib/use-submit';
+import { useUrlState } from '@/lib/use-url-state';
+import { usePrefs } from '@/components/Providers';
+import { RecordDialog, TTLS } from '@/components/forms/RecordForm';
+import { RecordIpHistory, RelatedActivity, useJobActions } from '@/components/lists';
+import { Button, CopyButton, IconButton, buttonClass } from '@/components/ui/button';
+import { DataTable, FilterBar, Pagination, type Column } from '@/components/ui/data';
+import { Badge, Details, EmptyState, JobStatusLabel, PageHeader, Panel, Private, QueryView, SectionTitle, StatusIndicator, Time } from '@/components/ui/display';
+import { Checkbox, SearchInput, Select } from '@/components/ui/form';
+import { ConfirmDialog, DropdownMenu, Modal, SideDrawer } from '@/components/ui/overlay';
+import { useToast } from '@/components/ui/toast';
 
-export const dynamic = 'force-dynamic';
+const PAGE_SIZE = 20;
+const OPTIONAL = { proxy: 'Proxy', ttl: 'TTL', job: 'Job', updated: 'Last update' };
 
-function RecordsPageContent() {
-  const searchParams = useSearchParams();
-  const initialZoneId = searchParams.get('zoneId') || '';
+function Managed({ record: r }: { record: DnsRecord }) {
+  if (r.reconcileError) return <StatusIndicator tone="bad">Missing at provider</StatusIndicator>;
+  return r.isManaged ? <StatusIndicator tone="ok">Managed</StatusIndicator> : <StatusIndicator tone="neutral">Not managed</StatusIndicator>;
+}
+const Proxy = ({ on }: { on: boolean }) => (
+  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-fg-2">
+    {on ? <Cloud className="h-4 w-4 text-warn-text" aria-hidden /> : <CloudOff className="h-4 w-4 text-fg-3" aria-hidden />}
+    {on ? 'Proxied' : 'DNS only'}
+  </span>
+);
 
-  const [records, setRecords] = useState<any[]>([]);
-  const [zones, setZones] = useState<any[]>([]);
-  const [search, setSearch] = useState('');
-  const [selectedZone, setSelectedZone] = useState(initialZoneId);
-  const [typeFilter, setTypeFilter] = useState('ALL');
-  const [managedFilter, setManagedFilter] = useState('ALL');
-  const [loading, setLoading] = useState(true);
-
-  // Modals state
-  const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [historyModalRecord, setHistoryModalRecord] = useState<any | null>(null);
-  const [recordHistory, setRecordHistory] = useState<any[]>([]);
-  const [deleteDialogRecord, setDeleteDialogRecord] = useState<any | null>(null);
-  const [deleteFromCloudflare, setDeleteFromCloudflare] = useState(false);
-
-  // Create form state
-  const [formZoneId, setFormZoneId] = useState('');
-  const [formName, setFormName] = useState('');
-  const [formType, setFormType] = useState<'A' | 'AAAA'>('A');
-  const [formContent, setFormContent] = useState('');
-  const [formProxied, setFormProxied] = useState(false);
-  const [formTtl, setFormTtl] = useState(1);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
+/** TTL, changed in place. Saved at the provider as soon as another value is chosen. */
+function InlineTtl({ record: r }: { record: DnsRecord }) {
+  const { busy, submit } = useSubmit();
+  const invalidate = useInvalidate();
   const toast = useToast();
-
-  const fetchRecords = async () => {
-    try {
-      let url = `/api/records?search=${encodeURIComponent(search)}`;
-      if (selectedZone) url += `&zoneId=${encodeURIComponent(selectedZone)}`;
-      if (typeFilter !== 'ALL') url += `&type=${typeFilter}`;
-      if (managedFilter !== 'ALL') url += `&isManaged=${managedFilter === 'managed'}`;
-
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        setRecords(data.records || []);
-      }
-    } catch (err) {
-      console.error('Error fetching records:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchZones = async () => {
-    try {
-      const res = await fetch('/api/zones');
-      if (res.ok) {
-        const data = await res.json();
-        setZones(data.zones || []);
-        if (data.zones.length > 0 && !formZoneId) {
-          setFormZoneId(data.zones[0].id);
-        }
-      }
-    } catch (err) {
-      console.error('Error fetching zones:', err);
-    }
-  };
-
-  useEffect(() => {
-    fetchZones();
-  }, []);
-
-  useEffect(() => {
-    fetchRecords();
-  }, [search, selectedZone, typeFilter, managedFilter]);
-
-  const handleToggleManaged = async (record: any) => {
-    try {
-      const newStatus = !record.isManaged;
-      const res = await fetch('/api/records', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: record.id,
-          isManaged: newStatus,
-        }),
-      });
-
-      if (res.ok) {
-        toast.success(`Record ${record.name} is now ${newStatus ? 'Managed' : 'Unmanaged'}.`);
-        await fetchRecords();
-      } else {
-        const err = await res.json();
-        toast.error(err.error || 'Failed to update record.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Update failed.');
-    }
-  };
-
-  const handleManualUpdate = async (record: any) => {
-    // If record has an associated job, trigger that job
-    if (record.jobs && record.jobs.length > 0) {
-      const jobId = record.jobs[0].id;
-      try {
-        const res = await fetch(`/api/jobs/${jobId}/run`, { method: 'POST' });
-        const data = await res.json();
-        if (res.ok) {
-          toast.success(`DDNS run triggered: ${data.message}`);
-          await fetchRecords();
-        } else {
-          toast.error(data.error || 'Failed to trigger DDNS run.');
-        }
-      } catch (err: any) {
-        toast.error(err.message || 'Trigger failed.');
-      }
-    } else {
-      toast.info('No DDNS job bound to this record. Create a job in DDNS Jobs page.');
-    }
-  };
-
-  const handleCreateRecord = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSubmitting(true);
-    try {
-      const res = await fetch('/api/records', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          zoneId: formZoneId,
-          name: formName,
-          type: formType,
-          content: formContent,
-          proxied: formProxied,
-          ttl: formTtl,
-          isManaged: true,
-        }),
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(`DNS record "${data.record.name}" created on Cloudflare!`);
-        setCreateModalOpen(false);
-        setFormName('');
-        setFormContent('');
-        await fetchRecords();
-      } else {
-        toast.error(data.error || 'Failed to create record.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Creation failed.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleDeleteRecord = async () => {
-    if (!deleteDialogRecord) return;
-    try {
-      const res = await fetch(
-        `/api/records?id=${deleteDialogRecord.id}&deleteFromProvider=${deleteFromCloudflare}`,
-        { method: 'DELETE' }
-      );
-
-      if (res.ok) {
-        toast.success(
-          `Record "${deleteDialogRecord.name}" removed from dashboard${
-            deleteFromCloudflare ? ' and deleted from Cloudflare' : ''
-          }.`
-        );
-        setDeleteDialogRecord(null);
-        await fetchRecords();
-      } else {
-        const err = await res.json();
-        toast.error(err.error || 'Failed to delete record.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Deletion failed.');
-    }
-  };
-
+  if (r.proxied) return <span className="text-fg-2" title="Proxied records always use Auto">Auto</span>;
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-            DNS Records
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Authoritative A and AAAA records managed by PulseDNS automation.
-          </p>
-        </div>
-        <button
-          onClick={() => setCreateModalOpen(true)}
-          className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 transition-all"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>New Managed Record</span>
-        </button>
-      </div>
-
-      {/* Filter and search bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3 rounded-2xl bg-[#0c1322] border border-slate-800">
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search hostnames..."
-            className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          />
-        </div>
-
-        <div>
-          <select
-            value={selectedZone}
-            onChange={(e) => setSelectedZone(e.target.value)}
-            className="w-full bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-slate-200 px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          >
-            <option value="">All Zones</option>
-            {zones.map((z) => (
-              <option key={z.id} value={z.id}>
-                {z.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <select
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            className="w-full bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-slate-200 px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          >
-            <option value="ALL">All Types (A & AAAA)</option>
-            <option value="A">A Record (IPv4)</option>
-            <option value="AAAA">AAAA Record (IPv6)</option>
-          </select>
-        </div>
-
-        <div>
-          <select
-            value={managedFilter}
-            onChange={(e) => setManagedFilter(e.target.value)}
-            className="w-full bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-slate-200 px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          >
-            <option value="ALL">All Management States</option>
-            <option value="managed">Managed Only</option>
-            <option value="unmanaged">Unmanaged</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Records Table */}
-      <div className="rounded-2xl bg-[#0c1322] border border-slate-800/80 shadow-lg overflow-hidden">
-        {loading ? (
-          <div className="p-8 text-center text-xs text-slate-400">Loading DNS records...</div>
-        ) : records.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-900/60 border-b border-slate-800 text-slate-400 font-semibold">
-                <tr>
-                  <th className="py-3 px-4">Hostname & Type</th>
-                  <th className="py-3 px-4">Current DNS Target</th>
-                  <th className="py-3 px-4">Cloudflare Proxy</th>
-                  <th className="py-3 px-4">TTL</th>
-                  <th className="py-3 px-4">Management Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                {records.map((record) => (
-                  <tr key={record.id} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="py-3.5 px-4">
-                      <div className="font-semibold text-white flex items-center gap-2">
-                        <span>{record.name}</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                          {record.type}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        Zone: {record.zone?.name || 'Unknown'}
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4 font-mono text-slate-200">
-                      <div>{record.content}</div>
-                      {record.lastDetectedIp && record.lastDetectedIp !== record.content && (
-                        <div className="text-[10px] text-amber-400 font-sans mt-0.5">
-                          Detected: {record.lastDetectedIp} (Pending update)
-                        </div>
-                      )}
-                    </td>
-
-                    <td className="py-3.5 px-4">
-                      {record.proxied ? (
-                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                          <Cloud className="w-3 h-3" />
-                          <span>Proxied</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-400">
-                          <CloudOff className="w-3 h-3" />
-                          <span>DNS Only</span>
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="py-3.5 px-4 text-slate-400 font-mono">
-                      {record.ttl === 1 ? 'Auto' : `${record.ttl}s`}
-                    </td>
-
-                    <td className="py-3.5 px-4">
-                      <button
-                        onClick={() => handleToggleManaged(record)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold border transition-all ${
-                          record.isManaged
-                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
-                            : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            record.isManaged ? 'bg-emerald-400' : 'bg-slate-500'
-                          }`}
-                        />
-                        <span>{record.isManaged ? 'MANAGED' : 'UNMANAGED'}</span>
-                      </button>
-                    </td>
-
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {record.isManaged && (
-                          <button
-                            onClick={() => handleManualUpdate(record)}
-                            title="Trigger Update Now"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-400 hover:bg-indigo-500/10 transition-colors"
-                          >
-                            <Play className="w-4 h-4" />
-                          </button>
-                        )}
-                        <button
-                          onClick={() => {
-                            setDeleteDialogRecord(record);
-                            setDeleteFromCloudflare(false);
-                          }}
-                          title="Remove Record"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="p-12 text-center text-xs text-slate-500">
-            <Layers className="w-10 h-10 mx-auto text-slate-600 mb-2" />
-            <p className="font-semibold text-slate-300">No DNS Records Found</p>
-            <p className="text-[11px] text-slate-500 mt-1">
-              Click &quot;New Managed Record&quot; or synchronize zones from Cloudflare.
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* Create Record Modal */}
-      <Modal
-        isOpen={createModalOpen}
-        onClose={() => setCreateModalOpen(false)}
-        title="Add Managed DNS Record"
-        description="Creates an A or AAAA record on Cloudflare and tracks it in PulseDNS."
-      >
-        <form onSubmit={handleCreateRecord} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Authoritative DNS Zone
-            </label>
-            <select
-              required
-              value={formZoneId}
-              onChange={(e) => setFormZoneId(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            >
-              {zones.map((z) => (
-                <option key={z.id} value={z.id}>
-                  {z.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Record Hostname
-              </label>
-              <input
-                type="text"
-                required
-                value={formName}
-                onChange={(e) => setFormName(e.target.value)}
-                placeholder="vpn.example.com or @"
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Type</label>
-              <select
-                value={formType}
-                onChange={(e) => setFormType(e.target.value as 'A' | 'AAAA')}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              >
-                <option value="A">A (IPv4)</option>
-                <option value="AAAA">AAAA (IPv6)</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Target IP Address
-            </label>
-            <input
-              type="text"
-              required
-              value={formContent}
-              onChange={(e) => setFormContent(e.target.value)}
-              placeholder={formType === 'A' ? '198.51.100.1' : '2001:db8::1'}
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-
-          <div className="flex items-center gap-2 pt-2">
-            <input
-              type="checkbox"
-              id="proxiedCheckbox"
-              checked={formProxied}
-              onChange={(e) => setFormProxied(e.target.checked)}
-              className="rounded bg-slate-950 border-slate-700 text-indigo-600 focus:ring-0"
-            />
-            <label htmlFor="proxiedCheckbox" className="text-xs text-slate-300 cursor-pointer">
-              Enable Cloudflare Proxy (CDN, DDoS Protection)
-            </label>
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={() => setCreateModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50"
-            >
-              {isSubmitting ? 'Creating...' : 'Create Record'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Delete Record Confirmation Dialog */}
-      <ConfirmDialog
-        isOpen={!!deleteDialogRecord}
-        onClose={() => setDeleteDialogRecord(null)}
-        onConfirm={handleDeleteRecord}
-        title="Remove Record"
-        message={`Are you sure you want to remove "${deleteDialogRecord?.name}" from PulseDNS management?`}
-        confirmLabel="Remove"
-        isDestructive
-      >
-        <div className="mt-3 p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
-          <label className="flex items-center gap-2 cursor-pointer text-slate-300">
-            <input
-              type="checkbox"
-              checked={deleteFromCloudflare}
-              onChange={(e) => setDeleteFromCloudflare(e.target.checked)}
-              className="rounded bg-slate-900 border-slate-700 text-rose-600"
-            />
-            <span>Also delete this record permanently from Cloudflare DNS</span>
-          </label>
-        </div>
-      </ConfirmDialog>
-    </div>
+    <Select
+      aria-label={`TTL of ${r.name}`}
+      disabled={busy}
+      value={r.ttl}
+      className="!h-8 !w-[84px] !border-transparent !bg-transparent !px-2 text-sm hover:!border-control"
+      onChange={(e) =>
+        submit(async () => {
+          try {
+            await api('/api/records', 'PATCH', { id: r.id, ttl: Number(e.target.value) });
+            toast.success(`TTL of ${r.name} is now ${formatTtl(Number(e.target.value))}.`);
+          } catch (err: any) {
+            toast.error(err.message);
+          }
+          await invalidate('records');
+        })
+      }
+    >
+      {[...new Set([...TTLS, r.ttl])].sort((a, b) => a - b).map((t) => (
+        <option key={t} value={t}>
+          {formatTtl(t)}
+        </option>
+      ))}
+    </Select>
   );
 }
 
+type BulkResult = { id: string; name: string; ok: boolean; error?: string }[];
+
 export default function RecordsPage() {
+  const [params, setUrl] = useUrlState();
+  const [search, setSearch] = useState(params.get('q') ?? '');
+  const [sort, setSort] = useState({ key: 'name', desc: false });
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [hiddenColumns, setHiddenColumns] = usePersisted<string>('pulsedns_records_hidden', '');
+  const [dialog, setDialog] = useState<{ record?: DnsRecord; zoneId?: string; key: number } | null>(null);
+  const [toRemove, setToRemove] = useState<DnsRecord | null>(null);
+  const [alsoDelete, setAlsoDelete] = useState(false);
+  const [confirm, setConfirm] = useState<'enable' | 'disable' | null>(null);
+  const [results, setResults] = useState<BulkResult | null>(null);
+  const query = useRecords();
+  const zones = useZones();
+  const provider = useStats().data?.connectedProviders[0];
+  const { mask, isPrivate } = usePrefs();
+  const toast = useToast();
+  const invalidate = useInvalidate();
+  const work = useSubmit();
+  const jobs = useJobActions();
+  const [zoneId, type, managed] = [params.get('zoneId') ?? '', params.get('type') ?? '', params.get('managed') ?? ''];
+  const isNew = params.get('new');
+
+  useEffect(() => {
+    if (!isNew) return;
+    setDialog({ key: Date.now(), zoneId: zoneId || undefined });
+    setUrl({ new: null });
+  }, [isNew, zoneId, setUrl]);
+
+  const columns: Column<DnsRecord>[] = [
+    {
+      key: 'name', header: 'Name', sort: (r) => r.name, className: 'max-w-[280px]',
+      cell: (r) => (
+        <button onClick={() => setUrl({ record: r.id })} title={mask(r.name)} className="block max-w-full truncate text-left font-medium hover:underline">
+          <Private>{r.name}</Private>
+        </button>
+      ),
+    },
+    { key: 'type', header: 'Type', sort: (r) => r.type, cell: (r) => <Badge>{r.type}</Badge> },
+    {
+      key: 'content', header: 'Address', sort: (r) => r.content, className: 'max-w-[240px]',
+      cell: (r) => (
+        <span className="group flex items-center gap-1" title={mask(r.content)}>
+          <Private className="min-w-0 truncate">{r.content}</Private>
+          <CopyButton value={r.content} label={`Copy address of ${r.name}`} sensitive className="!h-7 !w-7 shrink-0" />
+        </span>
+      ),
+    },
+    { key: 'proxy', header: 'Proxy', className: 'max-xl:hidden', sort: (r) => Number(r.proxied), cell: (r) => <Proxy on={r.proxied} /> },
+    { key: 'ttl', header: 'TTL', className: 'max-lg:hidden', sort: (r) => r.ttl, cell: (r) => <InlineTtl record={r} /> },
+    { key: 'managed', header: 'Status', sort: (r) => (r.reconcileError ? 0 : r.isManaged ? 1 : 2), cell: (r) => <Managed record={r} /> },
+    {
+      key: 'job', header: 'Job', className: 'max-2xl:hidden max-w-[200px]',
+      cell: (r) => (r.jobs[0] ? <Link href={`/jobs?job=${r.jobs[0].id}`} className="block truncate hover:underline">{r.jobs[0].name}</Link> : <span className="text-fg-3">None</span>),
+    },
+    { key: 'updated', header: 'Last update', className: 'max-xl:hidden', sort: (r) => r.lastUpdatedAt ?? '', cell: (r) => <Time value={r.lastUpdatedAt} fallback="Not by PulseDNS" /> },
+    { key: 'actions', header: 'Actions', className: 'w-px text-right', cell: (r) => rowActions(r) },
+  ];
+  const visible = columns.filter((c) => !hiddenColumns.split(',').includes(c.key));
+
+  const filtered = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    const by = columns.find((c) => c.key === sort.key)?.sort ?? ((r: DnsRecord) => r.name);
+    return (query.data ?? [])
+      .filter(
+        (r) =>
+          `${r.name} ${r.content}`.toLowerCase().includes(needle) &&
+          (!zoneId || r.zone.id === zoneId) &&
+          (!type || r.type === type) &&
+          (!managed || (managed === 'missing' ? !!r.reconcileError : r.isManaged === (managed === 'yes')))
+      )
+      .sort((a, b) => {
+        const [x, y] = [by(a), by(b)];
+        return (x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name)) * (sort.desc ? -1 : 1);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- columns only change with these
+  }, [query.data, search, zoneId, type, managed, sort]);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const current = Math.min(page, totalPages);
+  const rows = filtered.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
+  // A selected record that a filter hides, or that is gone, must not be changed unseen
+  const picked = filtered.filter((r) => selected.has(r.id));
+  const open = query.data?.find((r) => r.id === params.get('record'));
+  const activeFilters = [zoneId, type, managed].filter(Boolean).length;
+
+  const filter = (patch: Record<string, string | null>) => {
+    setPage(1);
+    setUrl(patch);
+  };
+  const clear = () => {
+    setSearch('');
+    filter({ q: null, zoneId: null, type: null, managed: null });
+  };
+  const edit = (record?: DnsRecord) => setDialog({ record, zoneId: zoneId || undefined, key: Date.now() });
+  const refresh = (list: DnsRecord[]) =>
+    work.submit(async () => {
+      try {
+        const { results } = await api<{ results: BulkResult }>('/api/records/refresh', 'POST', { ids: list.map((r) => r.id) });
+        finish(results, 'refreshed from Cloudflare');
+      } catch (err: any) {
+        toast.error(err.message);
+      }
+      await invalidate('records');
+    });
+  const setManaged = (isManaged: boolean) =>
+    work.submit(async () => {
+      const results: BulkResult = [];
+      for (const r of picked) {
+        try {
+          await api('/api/records', 'PATCH', { id: r.id, isManaged });
+          results.push({ id: r.id, name: r.name, ok: true });
+        } catch (err: any) {
+          results.push({ id: r.id, name: r.name, ok: false, error: err.message });
+        }
+      }
+      setConfirm(null);
+      finish(results, isManaged ? 'now managed' : 'no longer managed');
+      await invalidate('records', 'zones');
+    });
+  const finish = (all: BulkResult, verb: string) => {
+    const ok = all.filter((r) => r.ok).length;
+    if (ok === all.length) {
+      toast.success(`${ok} ${ok === 1 ? 'record' : 'records'} ${verb}.`);
+    } else setResults(all);
+    setSelected(new Set(all.filter((r) => !r.ok).map((r) => r.id))); // ready to try again
+  };
+  const exportCsv = () =>
+    downloadCsv(
+      'pulsedns-records',
+      picked.map((r) => ({
+        name: mask(r.name), type: r.type, content: mask(r.content), proxied: r.proxied, ttl: r.ttl, managed: r.isManaged, domain: mask(r.zone.name), last_update: r.lastUpdatedAt,
+      }))
+    );
+
+  function rowActions(r: DnsRecord) {
+    const job = r.jobs[0];
+    return (
+      <span className="flex justify-end">
+        <IconButton icon={Pencil} label={`Edit ${r.name}`} onClick={() => edit(r)} />
+        <DropdownMenu
+          label={`Actions for ${r.name}`}
+          trigger={(p) => <IconButton icon={Ellipsis} label={`More actions for ${r.name}`} {...p} />}
+          items={[
+            { label: 'Details', icon: Info, onSelect: () => setUrl({ record: r.id }) },
+            job ? { label: 'Run job now', icon: Play, onSelect: () => jobs.run(job) } : { label: 'Create job', icon: Timer, href: `/jobs?new=1&recordId=${encodeURIComponent(r.id)}` },
+            { label: 'Refresh from Cloudflare', icon: RefreshCw, onSelect: () => refresh([r]) },
+            { label: 'Remove', icon: Trash2, tone: 'danger', onSelect: () => { setAlsoDelete(false); setToRemove(r); } },
+          ]}
+        />
+      </span>
+    );
+  }
+
   return (
-    <Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading DNS records...</div>}>
-      <RecordsPageContent />
-    </Suspense>
+    <>
+      <PageHeader
+        title="DNS records"
+        description="A and AAAA records from your domains. Managed records are kept up to date by jobs."
+        actions={
+          <Button variant="primary" icon={Plus} disabled={!zones.data?.length} onClick={() => edit()}>
+            Create record
+          </Button>
+        }
+      />
+      <QueryView query={query} what="DNS records">
+        {(all) =>
+          all.length === 0 ? (
+            <Panel>
+              <EmptyState
+                icon={ListTree}
+                title={provider ? 'No A or AAAA records yet' : 'Connect a DNS provider first'}
+                action={<Link href={provider ? '/domains' : '/integrations?connect=1'} className={buttonClass('primary')}>{provider ? 'Sync domains' : 'Connect Cloudflare'}</Link>}
+              >
+                {provider ? 'Sync your domains to import existing records, or create a new one.' : 'Records are imported when Cloudflare is connected.'}
+              </EmptyState>
+            </Panel>
+          ) : (
+            <div className="space-y-4">
+              <FilterBar
+                active={activeFilters}
+                onClear={clear}
+                search={<SearchInput label="Search name or address" value={search} onChange={(q) => { setSearch(q); filter({ q }); }} />}
+                extra={
+                  <span className="hidden md:block">
+                    <DropdownMenu
+                      label="Visible columns"
+                      trigger={(p) => <Button icon={Columns3} {...p}>Columns</Button>}
+                      items={Object.entries(OPTIONAL).map(([key, label]) => {
+                        const hidden = hiddenColumns.split(',').filter(Boolean);
+                        const isShown = !hidden.includes(key);
+                        return { label, checked: isShown, onSelect: () => setHiddenColumns((isShown ? [...hidden, key] : hidden.filter((k) => k !== key)).join(',')) };
+                      })}
+                    />
+                  </span>
+                }
+              >
+                <Select aria-label="Domain" className="md:!w-44" value={zoneId} onChange={(e) => filter({ zoneId: e.target.value })}>
+                  <option value="">All domains</option>
+                  {zones.data?.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {mask(z.name)}
+                    </option>
+                  ))}
+                </Select>
+                <Select aria-label="Type" className="md:!w-36" value={type} onChange={(e) => filter({ type: e.target.value })}>
+                  <option value="">All types</option>
+                  <option value="A">A (IPv4)</option>
+                  <option value="AAAA">AAAA (IPv6)</option>
+                </Select>
+                <Select aria-label="Status" className="md:!w-40" value={managed} onChange={(e) => filter({ managed: e.target.value })}>
+                  <option value="">Any status</option>
+                  <option value="yes">Managed</option>
+                  <option value="no">Not managed</option>
+                  <option value="missing">Missing at provider</option>
+                </Select>
+              </FilterBar>
+
+              {picked.length > 0 && (
+                <div role="region" aria-label="Selected records" className="sticky top-[calc(var(--header-height)+8px)] z-10 flex flex-wrap items-center gap-2 rounded-lg border border-primary/50 bg-raised px-4 py-2 shadow-overlay">
+                  <span className="mr-auto font-medium" role="status">
+                    {picked.length} selected
+                  </span>
+                  <Button size="sm" onClick={() => setConfirm('enable')}>Manage</Button>
+                  <Button size="sm" onClick={() => setConfirm('disable')}>Stop managing</Button>
+                  <Button size="sm" icon={RefreshCw} loading={work.busy && !confirm} onClick={() => refresh(picked)}>Refresh</Button>
+                  <Button size="sm" icon={Download} onClick={exportCsv} title={isPrivate ? 'Addresses are masked in privacy mode' : undefined}>Export CSV</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
+                </div>
+              )}
+
+              <Panel flush>
+                {filtered.length === 0 ? (
+                  <EmptyState icon={ListTree} title="No records match" action={<Button onClick={clear}>Clear filters</Button>} />
+                ) : (
+                  <>
+                    <DataTable
+                      label="DNS records"
+                      rows={rows}
+                      columns={visible}
+                      sort={sort}
+                      onSort={(key) => setSort({ key, desc: sort.key === key && !sort.desc })}
+                      selected={selected}
+                      onSelect={setSelected}
+                      rowName={(r) => `${mask(r.name)} (${r.type})`}
+                      onOpen={(r) => setUrl({ record: r.id })}
+                      card={(r) => (
+                        <>
+                          <div className="flex items-start gap-2">
+                            <button onClick={() => setUrl({ record: r.id })} className="min-w-0 flex-1 break-all text-left font-medium">
+                              <Private>{r.name}</Private>
+                            </button>
+                            <Badge className="mt-0.5">{r.type}</Badge>
+                          </div>
+                          <Private className="block break-all text-sm text-fg-2">{r.content}</Private>
+                          <div className="-mb-1 flex items-center justify-between">
+                            <Managed record={r} />
+                            {rowActions(r)}
+                          </div>
+                        </>
+                      )}
+                    />
+                    <Pagination page={current} totalPages={totalPages} total={filtered.length} noun={filtered.length === 1 ? 'record' : 'records'} onPage={setPage} />
+                  </>
+                )}
+              </Panel>
+            </div>
+          )
+        }
+      </QueryView>
+
+      <RecordDrawer record={open} onClose={() => setUrl({ record: null })} onEdit={(r) => { setUrl({ record: null }); edit(r); }} onRun={(j) => jobs.run(j)} busy={jobs.busy} />
+      <RecordDialog state={dialog} onClose={() => setDialog(null)} />
+
+      <ConfirmDialog
+        isOpen={!!toRemove}
+        onClose={() => setToRemove(null)}
+        isLoading={work.busy}
+        isDestructive
+        title="Remove this record?"
+        confirmLabel={alsoDelete ? 'Remove and delete' : 'Remove'}
+        message={
+          <>
+            <Private className="break-all font-medium text-fg">{toRemove?.name ?? ''}</Private> is removed from PulseDNS{toRemove?.jobs.length ? ', and so are its jobs and their history' : ''}. The next sync imports it again unless it is also deleted at Cloudflare.
+          </>
+        }
+        onConfirm={() =>
+          toRemove &&
+          work.submit(async () => {
+            try {
+              await api(`/api/records?id=${encodeURIComponent(toRemove.id)}&deleteFromProvider=${alsoDelete}`, 'DELETE');
+              toast.success(`${toRemove.name} was removed${alsoDelete ? ' and deleted at Cloudflare' : ''}.`);
+              setToRemove(null);
+              setUrl({ record: null });
+            } catch (err: any) {
+              toast.error(err.message);
+            }
+            await invalidate('records', 'jobs', 'zones');
+          })
+        }
+      >
+        <Checkbox label="Also delete it at Cloudflare" hint="The name stops resolving. This cannot be undone." checked={alsoDelete} onChange={(e) => setAlsoDelete(e.target.checked)} />
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        isOpen={!!confirm}
+        onClose={() => setConfirm(null)}
+        isLoading={work.busy}
+        onConfirm={() => setManaged(confirm === 'enable')}
+        title={confirm === 'enable' ? `Manage ${picked.length} records?` : `Stop managing ${picked.length} records?`}
+        message={
+          confirm === 'enable'
+            ? 'PulseDNS compares them with the provider and flags missing ones. Addresses only change through a job.'
+            : 'PulseDNS stops checking them against the provider. Jobs that update these records keep running.'
+        }
+        confirmLabel={confirm === 'enable' ? 'Manage records' : 'Stop managing'}
+      />
+
+      <Modal
+        isOpen={!!results}
+        onClose={() => setResults(null)}
+        size="small"
+        title={`${results?.filter((r) => r.ok).length} of ${results?.length} records succeeded`}
+        description="The records that failed were not changed and stay selected."
+        footer={<Button variant="primary" onClick={() => setResults(null)}>Done</Button>}
+      >
+        <ul className="max-h-60 divide-y overflow-y-auto rounded border" tabIndex={0} aria-label="Results">
+          {results?.filter((r) => !r.ok).concat(results.filter((r) => r.ok)).map((r, i) => (
+            <li key={i} className="px-3 py-2 text-sm">
+              <StatusIndicator tone={r.ok ? 'ok' : 'bad'} className="!whitespace-normal break-all">{mask(r.name)}</StatusIndicator>
+              {r.error && <p className="break-words pl-[22px] text-fg-2">{mask(r.error)}</p>}
+            </li>
+          ))}
+        </ul>
+      </Modal>
+    </>
+  );
+}
+
+function RecordDrawer({ record: r, onClose, onEdit, onRun, busy }: { record?: DnsRecord; onClose: () => void; onEdit: (r: DnsRecord) => void; onRun: (job: { id: string; name: string }) => void; busy: string | null }) {
+  const { mask } = usePrefs();
+  const job = r?.jobs[0];
+  return (
+    <SideDrawer
+      isOpen={!!r}
+      onClose={onClose}
+      title={r ? mask(r.name) : ''}
+      footer={
+        r && (
+          <>
+            {job ? (
+              <Button icon={Play} loading={busy === `run:${job.id}`} onClick={() => onRun(job)}>
+                Run job now
+              </Button>
+            ) : (
+              <Link href={`/jobs?new=1&recordId=${encodeURIComponent(r.id)}`} className={buttonClass()}>
+                Create job
+              </Link>
+            )}
+            <Button variant="primary" icon={Pencil} onClick={() => onEdit(r)}>
+              Edit record
+            </Button>
+          </>
+        )
+      }
+    >
+      {r && (
+        <>
+          <Details
+            items={[
+              ['Status', <Managed key="m" record={r} />],
+              ['Type', `${r.type}, ${r.type === 'A' ? 'IPv4' : 'IPv6'}`],
+              [
+                'Address',
+                <span key="c" className="flex items-start gap-1">
+                  <Private className="min-w-0 break-all">{r.content}</Private>
+                  <CopyButton value={r.content} label="Copy address" sensitive className="-my-2" />
+                </span>,
+              ],
+              ['Last detected', r.lastDetectedIp ? <Private key="d" className="break-all">{r.lastDetectedIp}</Private> : 'No data'],
+              ['Proxy', <Proxy key="p" on={r.proxied} />],
+              ['TTL', formatTtl(r.ttl)],
+              ['Domain', <Private key="z">{r.zone.name}</Private>],
+              ['Last update', <Time key="u" value={r.lastUpdatedAt} absolute fallback="Not by PulseDNS" />],
+            ]}
+          />
+          {r.reconcileError && <p className="mt-4 rounded border border-bad/40 bg-bad/10 p-3 text-sm">{mask(r.reconcileError)}</p>}
+          <SectionTitle>Jobs</SectionTitle>
+          {r.jobs.length === 0 ? (
+            <p className="text-fg-3">No job updates this record.</p>
+          ) : (
+            <ul className="divide-y rounded border">
+              {r.jobs.map((j) => (
+                <li key={j.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                  <Link href={`/jobs?job=${j.id}`} className="min-w-0 truncate font-medium hover:underline">
+                    {j.name}
+                  </Link>
+                  <JobStatusLabel job={j} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <SectionTitle>IP history</SectionTitle>
+          <RecordIpHistory recordId={r.id} />
+          <SectionTitle>Recent activity</SectionTitle>
+          <RelatedActivity resourceId={r.id} />
+        </>
+      )}
+    </SideDrawer>
   );
 }

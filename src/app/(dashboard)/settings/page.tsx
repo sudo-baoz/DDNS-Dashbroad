@@ -1,698 +1,396 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
-import {
-  Settings,
-  Shield,
-  Server,
-  Radio,
-  Key,
-  Copy,
-  Check,
-  Plus,
-  Trash2,
-  Lock,
-  RefreshCw,
-  Terminal,
-  Activity,
-  Database,
-  Cpu,
-  Bell,
-} from 'lucide-react';
-import { Modal } from '@/components/Modal';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { useToast } from '@/components/ToastProvider';
-import { DiscordConfigForm } from '@/components/notifications/DiscordConfigForm';
-import { DiscordEmbedPreview } from '@/components/notifications/DiscordEmbedPreview';
-import { NotificationHistoryTable } from '@/components/notifications/NotificationHistoryTable';
+import React, { useState } from 'react';
+import Link from 'next/link';
+import { Activity, Bell, EyeOff, Info, LocateFixed, Network, Palette, Play, Radio, Server, Shield, SlidersHorizontal, Stethoscope, type LucideIcon } from 'lucide-react';
+import clsx from 'clsx';
+import { api, useInvalidate, useIpDetection, useSettings, useStats, type IpDetection } from '@/lib/queries';
+import { formatInterval, formatMs } from '@/lib/format';
+import { useSubmit } from '@/lib/use-submit';
+import { useUrlState } from '@/lib/use-url-state';
+import { usePersisted } from '@/lib/use-persisted';
+import { usePrefs } from '@/components/Providers';
+import { SaveBar, timezones, useDraft } from '@/components/forms/draft';
+import { Button, CopyButton } from '@/components/ui/button';
+import { Details, PageHeader, Panel, Private, QueryView, Skeleton, StatusIndicator, Time, textLink } from '@/components/ui/display';
+import { Field, Input, RadioGroup, SearchInput, Select, Switch, Textarea } from '@/components/ui/form';
 
-export const dynamic = 'force-dynamic';
+type Settings = Record<string, any>;
+type Section = { id: string; label: string; icon: LucideIcon; description: string; finds: string[] };
 
-function SettingsPageContent() {
-  const [activeTab, setActiveTab] = useState<'general' | 'ddns' | 'agents' | 'notifications' | 'security' | 'system'>('general');
-  const [previewConfig, setPreviewConfig] = useState({
-    botName: 'PulseDNS',
-    avatarUrl: '',
-    timezone: 'Asia/Ho_Chi_Minh',
-    includeIpAddresses: true,
-  });
-  const [settings, setSettings] = useState<any>({});
-  const [system, setSystem] = useState<any>({});
-  const [agents, setAgents] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+/** `finds` lists what each section contains, for the settings search. */
+const SECTIONS: Section[] = [
+  { id: 'general', label: 'General', icon: SlidersHorizontal, description: 'Name and timezone of this dashboard.', finds: ['Dashboard name', 'Timezone'] },
+  { id: 'appearance', label: 'Appearance', icon: Palette, description: 'How PulseDNS looks in this browser.', finds: ['Theme', 'Dark theme', 'Light theme', 'Sidebar'] },
+  { id: 'ddns', label: 'DDNS engine', icon: Server, description: 'Defaults for new jobs.', finds: ['Default check interval'] },
+  { id: 'network', label: 'Network', icon: Network, description: 'Outgoing requests to find your address.', finds: ['Request timeout'] },
+  { id: 'detection', label: 'IP detection', icon: LocateFixed, description: 'Services that tell PulseDNS its public address.', finds: ['IPv4 mirrors', 'IPv6 mirrors', 'Test detection'] },
+  { id: 'privacy', label: 'Privacy', icon: EyeOff, description: 'Hide addresses while sharing your screen.', finds: ['Privacy mode', 'Hide domain names'] },
+  { id: 'security', label: 'Homelab settings', icon: Shield, description: 'How PulseDNS is meant to be exposed, and what protects it.', finds: ['Access boundary', 'Trusted hosts', 'Credential encryption', 'Agent tokens'] },
+  { id: 'system', label: 'System health', icon: Activity, description: 'State of the scheduler and the database.', finds: ['Scheduler', 'Heartbeat', 'Database', 'Stored data'] },
+  { id: 'diagnostics', label: 'Diagnostics', icon: Stethoscope, description: 'Check each part of the system on request.', finds: ['Run checks', 'Copy report'] },
+  { id: 'about', label: 'About', icon: Info, description: 'Version and links.', finds: ['Version', 'Node.js', 'Documentation'] },
+];
+const ELSEWHERE = [
+  { href: '/agents', label: 'Remote agents', icon: Radio, finds: ['Agent tokens', 'Agent setup'] },
+  { href: '/notifications', label: 'Notifications', icon: Bell, finds: ['Discord webhook', 'Digest', 'Quiet hours'] },
+];
 
-  // Form states
-  const [dashboardName, setDashboardName] = useState('PulseDNS');
-  const [timezone, setTimezone] = useState('UTC');
-  const [defaultInterval, setDefaultInterval] = useState(300);
-  const [ipv4SourceUrls, setIpv4SourceUrls] = useState('');
-  const [ipv6SourceUrls, setIpv6SourceUrls] = useState('');
-  const [requestTimeoutSec, setRequestTimeoutSec] = useState(10);
-  const [maxRetries, setMaxRetries] = useState(3);
+const mirrorError = (value: string) => {
+  const urls = value.split(',').map((u) => u.trim()).filter(Boolean);
+  if (!urls.length) return 'Enter at least one URL.';
+  const bad = urls.find((u) => !/^https?:\/\//i.test(u) || !URL.canParse(u));
+  return bad ? `“${bad}” is not an http(s) URL.` : null;
+};
 
-
-  // Agent Token Create Modal
-  const [createAgentModal, setCreateAgentModal] = useState(false);
-  const [agentName, setAgentName] = useState('');
-  const [generatedToken, setGeneratedToken] = useState<string | null>(null);
-  const [copiedToken, setCopiedToken] = useState(false);
-  const [copiedSnippet, setCopiedSnippet] = useState(false);
-  const [revokeAgentTarget, setRevokeAgentTarget] = useState<any | null>(null);
-
-  const toast = useToast();
-
-  const loadSettings = async () => {
-    try {
-      const [setRes, agentRes] = await Promise.all([
-        fetch('/api/settings'),
-        fetch('/api/agent/tokens'),
-      ]);
-
-      if (setRes.ok) {
-        const sData = await setRes.json();
-        setSettings(sData.settings || {});
-        setSystem(sData.system || {});
-        setDashboardName(sData.settings.dashboardName || 'PulseDNS');
-        setTimezone(sData.settings.timezone || 'UTC');
-        setDefaultInterval(sData.settings.defaultInterval || 300);
-        setIpv4SourceUrls(sData.settings.ipv4SourceUrls || '');
-        setIpv6SourceUrls(sData.settings.ipv6SourceUrls || '');
-        setRequestTimeoutSec(sData.settings.requestTimeoutSec || 10);
-        setMaxRetries(sData.settings.maxRetries || 3);
-      }
-
-      if (agentRes.ok) {
-        const aData = await agentRes.json();
-        setAgents(aData.agents || []);
-      }
-    } catch (err) {
-      console.error('Error loading settings:', err);
-    } finally {
-      setLoading(false);
-    }
+/** What the API would refuse, said next to the field. */
+function validate(v: Settings): Record<string, string | null> {
+  const number = (n: any, min: number, max: number, unit: string) => (Number.isInteger(n) && n >= min && n <= max ? null : `Enter a whole number from ${min} to ${max} ${unit}.`);
+  return {
+    dashboardName: !v.dashboardName?.trim() ? 'Enter a name.' : null,
+    defaultInterval: number(v.defaultInterval, 30, 2592000, 'seconds'),
+    requestTimeoutSec: number(v.requestTimeoutSec, 2, 60, 'seconds'),
+    ipv4SourceUrls: mirrorError(v.ipv4SourceUrls ?? ''),
+    ipv6SourceUrls: mirrorError(v.ipv6SourceUrls ?? ''),
   };
+}
 
-  const searchParams = useSearchParams();
+export default function SettingsPage() {
+  const query = useSettings();
+  return (
+    <>
+      <PageHeader title="Settings" />
+      <QueryView query={query} what="settings" loading={<Skeleton className="h-96" />}>
+        {(data) => <SettingsBody saved={data.settings} system={data.system} />}
+      </QueryView>
+    </>
+  );
+}
 
-  useEffect(() => {
-    const tab = searchParams.get('tab');
-    if (tab && ['general', 'ddns', 'agents', 'notifications', 'security', 'system'].includes(tab)) {
-      setActiveTab(tab as any);
-    }
-  }, [searchParams]);
-
-  useEffect(() => {
-    loadSettings();
-  }, []);
-
-  const handleSaveGeneral = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/settings', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dashboardName,
-          timezone,
-        }),
-      });
-
-      if (res.ok) {
-        toast.success('General settings saved.');
-        await loadSettings();
-      } else {
-        const err = await res.json();
-        toast.error(err.error || 'Failed to save settings.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Save failed.');
-    }
+function SettingsBody({ saved, system }: { saved: Settings; system: Record<string, any> }) {
+  const [params, setUrl] = useUrlState();
+  const [search, setSearch] = useState('');
+  const invalidate = useInvalidate();
+  const { value, changed, isDirty, set, reset } = useDraft(saved);
+  const errors = validate(value);
+  const section = SECTIONS.find((s) => s.id === params.get('tab')) ?? SECTIONS[0];
+  const needle = search.trim().toLowerCase();
+  const matches = (s: { label: string; finds: string[] }) => s.finds.filter((f) => f.toLowerCase().includes(needle) || s.label.toLowerCase().includes(needle));
+  const open = (tab: string) => {
+    setUrl({ tab });
+    setSearch('');
   };
-
-  const handleSaveDDNS = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/settings', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          defaultInterval,
-          ipv4SourceUrls,
-          ipv6SourceUrls,
-          requestTimeoutSec,
-          maxRetries,
-        }),
-      });
-
-      if (res.ok) {
-        toast.success('DDNS Engine parameters updated.');
-        await loadSettings();
-      } else {
-        const err = await res.json();
-        toast.error(err.error || 'Failed to save DDNS settings.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Save failed.');
-    }
+  const save = async () => {
+    await api('/api/settings', 'PATCH', changed);
+    await invalidate('settings');
+    reset();
   };
-
-
-  const handleCreateAgent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/agent/tokens', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: agentName }),
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(`Agent "${data.agent.name}" generated.`);
-        setGeneratedToken(data.token);
-        await loadSettings();
-      } else {
-        toast.error(data.error || 'Failed to generate token.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to create agent.');
-    }
-  };
-
-  const handleRevokeAgent = async () => {
-    if (!revokeAgentTarget) return;
-    try {
-      const res = await fetch(`/api/agent/tokens?id=${revokeAgentTarget.id}`, { method: 'DELETE' });
-      if (res.ok) {
-        toast.success(`Agent "${revokeAgentTarget.name}" revoked.`);
-        setRevokeAgentTarget(null);
-        await loadSettings();
-      } else {
-        const err = await res.json();
-        toast.error(err.error || 'Failed to revoke token.');
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Revocation failed.');
-    }
-  };
-
-  const copyToClipboard = (text: string, isSnippet = false) => {
-    navigator.clipboard.writeText(text);
-    if (isSnippet) {
-      setCopiedSnippet(true);
-      setTimeout(() => setCopiedSnippet(false), 2000);
-    } else {
-      setCopiedToken(true);
-      setTimeout(() => setCopiedToken(false), 2000);
-    }
-    toast.info('Copied to clipboard.');
-  };
+  const field = { value, set, errors };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-          Settings & Diagnostics
-        </h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Configure dynamic DNS update parameters, remote agent clients, security, and diagnostics.
-        </p>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex border-b border-slate-800 space-x-1 overflow-x-auto text-xs font-semibold">
-        {[
-          { id: 'general', label: 'General', icon: Settings },
-          { id: 'ddns', label: 'DDNS Engine', icon: Server },
-          { id: 'agents', label: 'Remote Agents', icon: Radio },
-          { id: 'notifications', label: 'Notifications', icon: Bell },
-          { id: 'security', label: 'Homelab Security', icon: Shield },
-          { id: 'system', label: 'System Health', icon: Activity },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 px-4 py-3 border-b-2 whitespace-nowrap transition-colors ${
-                isActive
-                  ? 'border-indigo-500 text-indigo-400 font-bold bg-indigo-500/5'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Tab: General */}
-      {activeTab === 'general' && (
-        <form onSubmit={handleSaveGeneral} className="max-w-2xl space-y-4 p-6 rounded-2xl bg-[#0c1322] border border-slate-800">
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Dashboard Name</label>
-            <input
-              type="text"
-              value={dashboardName}
-              onChange={(e) => setDashboardName(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Timezone</label>
-            <select
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            >
-              <option value="UTC">UTC (Coordinated Universal Time)</option>
-              <option value="America/New_York">America/New_York (EST/EDT)</option>
-              <option value="America/Los_Angeles">America/Los_Angeles (PST/PDT)</option>
-              <option value="Europe/London">Europe/London (GMT/BST)</option>
-              <option value="Asia/Ho_Chi_Minh">Asia/Ho_Chi_Minh (GMT+7)</option>
-              <option value="Asia/Tokyo">Asia/Tokyo (JST)</option>
-            </select>
-          </div>
-
-          <div className="pt-4 border-t border-slate-800 flex justify-end">
-            <button
-              type="submit"
-              className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white"
-            >
-              Save Changes
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Tab: DDNS Engine */}
-      {activeTab === 'ddns' && (
-        <form onSubmit={handleSaveDDNS} className="max-w-2xl space-y-4 p-6 rounded-2xl bg-[#0c1322] border border-slate-800">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Default Check Interval (Seconds)
-              </label>
-              <input
-                type="number"
-                min={30}
-                value={defaultInterval}
-                onChange={(e) => setDefaultInterval(parseInt(e.target.value, 10))}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Request Timeout (Seconds)
-              </label>
-              <input
-                type="number"
-                min={2}
-                max={60}
-                value={requestTimeoutSec}
-                onChange={(e) => setRequestTimeoutSec(parseInt(e.target.value, 10))}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Public IPv4 Fallback Detection Mirrors (Comma separated)
-            </label>
-            <textarea
-              rows={2}
-              value={ipv4SourceUrls}
-              onChange={(e) => setIpv4SourceUrls(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
-              Public IPv6 Fallback Detection Mirrors (Comma separated)
-            </label>
-            <textarea
-              rows={2}
-              value={ipv6SourceUrls}
-              onChange={(e) => setIpv6SourceUrls(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-
-          <div className="pt-4 border-t border-slate-800 flex justify-end">
-            <button
-              type="submit"
-              className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white"
-            >
-              Update DDNS Parameters
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Tab: Remote Agents */}
-      {activeTab === 'agents' && (
-        <div className="space-y-6">
-          <div className="flex items-center justify-between p-5 rounded-2xl bg-[#0c1322] border border-slate-800">
-            <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Radio className="w-4 h-4 text-cyan-400" />
-                <span>Remote Agent Tokens</span>
-              </h3>
-              <p className="text-xs text-slate-400 mt-1 max-w-xl leading-relaxed">
-                If PulseDNS is hosted on a remote VPS or cloud, configure a lightweight client on your home server or router to push its public IP here.
-              </p>
-            </div>
-            <button
-              onClick={() => {
-                setGeneratedToken(null);
-                setAgentName('');
-                setCreateAgentModal(true);
-              }}
-              className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Generate Token</span>
-            </button>
-          </div>
-
-          {/* List of Agents */}
-          <div className="rounded-2xl bg-[#0c1322] border border-slate-800 overflow-x-auto">
-            {agents.length > 0 ? (
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-900/60 border-b border-slate-800 text-slate-400 font-semibold">
-                  <tr>
-                    <th className="py-3 px-4">Agent Name</th>
-                    <th className="py-3 px-4">IPv4</th>
-                    <th className="py-3 px-4">IPv6</th>
-                    <th className="py-3 px-4">Last Check-in</th>
-                    <th className="py-3 px-4">Bound Jobs</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                  {agents.map((agent) => (
-                    <tr key={agent.id} className="hover:bg-slate-800/30">
-                      <td className="py-3 px-4 font-semibold text-white">{agent.name}</td>
-                      {[
-                        [agent.lastReportedIPv4, agent.lastReportedIPv4At],
-                        [agent.lastReportedIPv6, agent.lastReportedIPv6At],
-                      ].map(([ip, reportedAt], i) => (
-                        <td
-                          key={i}
-                          className={`py-3 px-4 font-mono whitespace-nowrap ${ip ? 'text-cyan-400' : 'text-slate-500'}`}
-                          title={reportedAt ? `Reported ${new Date(reportedAt).toLocaleString()}` : undefined}
-                        >
-                          {ip || 'Never reported'}
-                        </td>
-                      ))}
-                      <td className="py-3 px-4 text-slate-400 font-mono text-[11px]">
-                        {agent.lastSeenAt ? new Date(agent.lastSeenAt).toLocaleString() : 'Never'}
-                      </td>
-                      <td className="py-3 px-4 font-mono">{agent._count?.jobs || 0}</td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => setRevokeAgentTarget(agent)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                          title="Revoke Token"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <div className="p-8 text-center text-xs text-slate-500">
-                No remote agents created yet. Generate a token to connect a remote machine.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Tab: Notifications */}
-      {activeTab === 'notifications' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-7">
-              <DiscordConfigForm onConfigChange={setPreviewConfig} />
-            </div>
-            <div className="lg:col-span-5 lg:sticky lg:top-6">
-              <DiscordEmbedPreview
-                botName={previewConfig.botName}
-                avatarUrl={previewConfig.avatarUrl}
-                timezone={previewConfig.timezone}
-                includeIpAddresses={previewConfig.includeIpAddresses}
-              />
-            </div>
-          </div>
-
-          <NotificationHistoryTable />
-        </div>
-      )}
-
-      {/* Tab: Homelab Security */}
-      {activeTab === 'security' && (
-        <div className="max-w-3xl space-y-4">
-          <div className="p-6 rounded-2xl bg-[#0c1322] border border-slate-800 space-y-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <Shield className="w-4 h-4 text-emerald-400" />
-                <h3 className="text-sm font-bold text-white">Homelab Network Security Model</h3>
-              </div>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                PulseDNS is architected for private, trusted environments with seamless single-instance operation. No user logins or password sessions are required.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 text-xs">
-              <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
-                <div className="flex items-center gap-2 font-semibold text-white">
-                  <div className="w-2 h-2 rounded-full bg-emerald-400" />
-                  <span>Access Boundary</span>
-                </div>
-                <p className="text-slate-400 text-[11px] leading-relaxed">
-                  Confine dashboard exposure to private LAN interfaces (RFC 1918), Tailscale/WireGuard VPN meshes, or an authenticated reverse proxy (e.g. Traefik, Caddy, Authelia).
-                </p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
-                <div className="flex items-center gap-2 font-semibold text-white">
-                  <div className="w-2 h-2 rounded-full bg-cyan-400" />
-                  <span>Origin & CSRF Defense</span>
-                </div>
-                <p className="text-slate-400 text-[11px] leading-relaxed">
-                  Automatic Origin and Referer validation rejects cross-site state changes from untrusted foreign websites, defending against drive-by DNS rebinding.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
-                <div className="flex items-center gap-2 font-semibold text-white">
-                  <div className="w-2 h-2 rounded-full bg-indigo-400" />
-                  <span>Credential Vault</span>
-                </div>
-                <p className="text-slate-400 text-[11px] leading-relaxed">
-                  Cloudflare API tokens remain strictly encrypted at rest via AES-256-GCM. Plaintext credentials are never transmitted to browser clients.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
-                <div className="flex items-center gap-2 font-semibold text-white">
-                  <div className="w-2 h-2 rounded-full bg-amber-400" />
-                  <span>Remote Agent Protection</span>
-                </div>
-                <p className="text-slate-400 text-[11px] leading-relaxed">
-                  Remote IP reporting endpoints require unique, revocable SHA-256 hashed bearer tokens. Unauthenticated push updates are strictly rejected.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Tab: System Health */}
-      {activeTab === 'system' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-5 rounded-2xl bg-[#0c1322] border border-slate-800 space-y-3 text-xs">
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-800 font-bold text-white text-sm">
-              <Cpu className="w-4 h-4 text-indigo-400" />
-              <span>Runtime Engine Diagnostics</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Application Version:</span>
-              <span className="font-mono text-white">PulseDNS v{system?.version || '1.0.0'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Node.js Runtime:</span>
-              <span className="font-mono text-white">{system?.nodeVersion}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Host Platform:</span>
-              <span className="font-mono text-white">{system?.platform}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Background Worker:</span>
-              <span className="font-mono text-emerald-400 font-bold uppercase">{system?.workerStatus}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Last Worker Heartbeat:</span>
-              <span className="font-mono text-slate-300">
-                {system?.lastHeartbeat ? new Date(system.lastHeartbeat).toLocaleTimeString() : 'N/A'}
-              </span>
-            </div>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-[#0c1322] border border-slate-800 space-y-3 text-xs">
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-800 font-bold text-white text-sm">
-              <Database className="w-4 h-4 text-cyan-400" />
-              <span>Data Persistence & Statistics</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Database Status:</span>
-              <span className="font-mono text-emerald-400 font-bold uppercase">{system?.database}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Total Registered Zones:</span>
-              <span className="font-mono text-white">{system?.stats?.zones || 0}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Synchronized DNS Records:</span>
-              <span className="font-mono text-white">{system?.stats?.records || 0}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Configured DDNS Jobs:</span>
-              <span className="font-mono text-white">{system?.stats?.jobs || 0}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Lifetime Executions Logged:</span>
-              <span className="font-mono text-indigo-400 font-bold">{system?.stats?.executions || 0}</span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Generate Agent Token Modal */}
-      <Modal
-        isOpen={createAgentModal}
-        onClose={() => setCreateAgentModal(false)}
-        title={generatedToken ? 'Agent Token Created' : 'Generate Remote Agent Token'}
-        description={
-          generatedToken
-            ? 'Copy your secret token now. It will not be shown again.'
-            : 'Enter a label for this remote client machine.'
-        }
-        maxWidth="max-w-xl"
-      >
-        {generatedToken ? (
-          <div className="space-y-4 text-xs">
-            <div>
-              <label className="block text-slate-400 font-medium mb-1">Bearer Token</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={generatedToken}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono text-emerald-400"
-                />
-                <button
-                  onClick={() => copyToClipboard(generatedToken)}
-                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white flex items-center gap-1 font-semibold"
-                >
-                  {copiedToken ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedToken ? 'Copied' : 'Copy'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-slate-400 font-medium mb-1">Example Cron / Curl Command</label>
-              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 relative group">
-                <code>
-                  {`curl -X POST "${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}/api/agent/update" \\\n  -H "Authorization: Bearer ${generatedToken}"`}
-                </code>
-                <button
-                  onClick={() =>
-                    copyToClipboard(
-                      `curl -s -X POST "${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}/api/agent/update" -H "Authorization: Bearer ${generatedToken}"`,
-                      true
-                    )
-                  }
-                  className="absolute top-2 right-2 p-1.5 rounded bg-slate-800 text-slate-400 hover:text-white"
-                >
-                  {copiedSnippet ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-3">
-              <button
-                onClick={() => setCreateAgentModal(false)}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
-              >
-                Done
-              </button>
-            </div>
-          </div>
+    <div className="grid items-start gap-6 lg:grid-cols-[232px_minmax(0,1fr)]">
+      <div className="min-w-0 space-y-3 lg:sticky lg:top-[calc(var(--header-height)+28px)]">
+        <SearchInput label="Search settings" value={search} onChange={setSearch} />
+        {needle ? (
+          <ul aria-label="Search results" className="space-y-0.5">
+            {[
+              ...SECTIONS.flatMap((s) => matches(s).map((f) => ({ key: s.id + f, text: f, where: s.label, go: () => open(s.id), href: null as string | null }))),
+              ...ELSEWHERE.flatMap((s) => matches(s).map((f) => ({ key: s.href + f, text: f, where: s.label, go: () => {}, href: s.href as string | null }))),
+            ].map((r) => {
+              const body = (
+                <>
+                  <span className="block font-medium">{r.text}</span>
+                  <span className="block text-sm text-fg-3">{r.where}</span>
+                </>
+              );
+              const style = 'block w-full rounded px-3 py-2 text-left hover:bg-hover';
+              return <li key={r.key}>{r.href ? <Link href={r.href} className={style}>{body}</Link> : <button onClick={r.go} className={style}>{body}</button>}</li>;
+            })}
+            {![...SECTIONS, ...ELSEWHERE].some((s) => matches(s).length) && <li className="px-3 py-2 text-fg-2">No setting matches “{search.trim()}”.</li>}
+          </ul>
         ) : (
-          <form onSubmit={handleCreateAgent} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Machine / Agent Name</label>
-              <input
-                type="text"
-                required
-                value={agentName}
-                onChange={(e) => setAgentName(e.target.value)}
-                placeholder="e.g. Home Proxmox Server / Raspberry Pi"
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              />
+          <>
+            <div className="lg:hidden">
+              <Field label="Section">
+                {(p) => (
+                  <Select {...p} value={section.id} onChange={(e) => open(e.target.value)}>
+                    {SECTIONS.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
             </div>
-
-            <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => setCreateAgentModal(false)}
-                className="px-4 py-2 text-xs font-medium rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white"
-              >
-                Generate Token
-              </button>
-            </div>
-          </form>
+            <nav aria-label="Settings sections" className="hidden space-y-0.5 lg:block">
+              {SECTIONS.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  onClick={() => open(id)}
+                  aria-current={section.id === id ? 'page' : undefined}
+                  className={clsx('flex h-9 w-full items-center gap-3 rounded px-3 text-left font-medium transition-colors', section.id === id ? 'bg-hover text-fg' : 'text-fg-2 hover:text-fg')}
+                >
+                  <Icon className={clsx('h-4 w-4 shrink-0', section.id === id && 'text-primary-text')} aria-hidden />
+                  {label}
+                </button>
+              ))}
+              <hr className="!my-3" />
+              {ELSEWHERE.map(({ href, label, icon: Icon }) => (
+                <Link key={href} href={href} className="flex h-9 items-center gap-3 rounded px-3 font-medium text-fg-2 hover:text-fg">
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden />
+                  {label}
+                </Link>
+              ))}
+            </nav>
+          </>
         )}
-      </Modal>
+      </div>
 
-      {/* Revoke Agent Confirmation Dialog */}
-      <ConfirmDialog
-        isOpen={!!revokeAgentTarget}
-        onClose={() => setRevokeAgentTarget(null)}
-        onConfirm={handleRevokeAgent}
-        title="Revoke Remote Agent"
-        message={`Are you sure you want to revoke credentials for "${revokeAgentTarget?.name}"? Any cron or client reporting with this token will immediately be rejected.`}
-        confirmLabel="Revoke"
-        isDestructive
-      />
+      <div className="min-w-0 max-w-3xl space-y-4">
+        <Panel title={section.label} description={section.description}>
+          {section.id === 'general' && <General {...field} />}
+          {section.id === 'appearance' && <Appearance />}
+          {section.id === 'ddns' && (
+            <Field label="Default check interval (seconds)" error={errors.defaultInterval} hint={`New jobs start with ${Number.isInteger(value.defaultInterval) ? `one check every ${formatInterval(value.defaultInterval)}` : 'this interval'}. Existing jobs keep their own.`} className="max-w-xs">
+              {(p) => <Input {...p} type="number" min={30} value={value.defaultInterval} onChange={(e) => set({ defaultInterval: e.target.value === '' ? '' : Number(e.target.value) })} />}
+            </Field>
+          )}
+          {section.id === 'network' && (
+            <Field label="Request timeout (seconds)" error={errors.requestTimeoutSec} hint="How long to wait for one detection service before trying the next." className="max-w-xs">
+              {(p) => <Input {...p} type="number" min={2} max={60} value={value.requestTimeoutSec} onChange={(e) => set({ requestTimeoutSec: e.target.value === '' ? '' : Number(e.target.value) })} />}
+            </Field>
+          )}
+          {section.id === 'detection' && <Detection {...field} />}
+          {section.id === 'privacy' && <Privacy />}
+          {section.id === 'security' && <Homelab />}
+          {section.id === 'system' && <SystemHealth system={system} />}
+          {section.id === 'diagnostics' && <Diagnostics system={system} />}
+          {section.id === 'about' && <About system={system} />}
+        </Panel>
+        <SaveBar isDirty={isDirty} isInvalid={Object.values(errors).some(Boolean)} onSave={save} onCancel={reset} />
+      </div>
     </div>
   );
 }
 
-export default function SettingsPage() {
+type FieldProps = { value: Settings; set: (patch: Settings) => void; errors: Record<string, string | null> };
+
+function General({ value, set, errors }: FieldProps) {
   return (
-    <Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading settings...</div>}>
-      <SettingsPageContent />
-    </Suspense>
+    <div className="max-w-md space-y-5">
+      <Field label="Dashboard name" error={errors.dashboardName} hint="Shown in the browser tab and the breadcrumb.">
+        {(p) => <Input {...p} maxLength={60} value={value.dashboardName} onChange={(e) => set({ dashboardName: e.target.value })} />}
+      </Field>
+      <Field label="Timezone" hint="Used for every date and time in the dashboard. Discord messages have their own setting.">
+        {(p) => (
+          <Select {...p} value={value.timezone} onChange={(e) => set({ timezone: e.target.value })}>
+            {timezones(value.timezone).map((tz) => (
+              <option key={tz}>{tz}</option>
+            ))}
+          </Select>
+        )}
+      </Field>
+    </div>
+  );
+}
+
+function Appearance() {
+  const { theme, setTheme } = usePrefs();
+  const [sidebar, setSidebar] = usePersisted<'expanded' | 'collapsed'>('pulsedns_sidebar', 'expanded');
+  return (
+    <div className="space-y-6">
+      <RadioGroup
+        label="Theme"
+        value={theme}
+        onChange={setTheme}
+        className="sm:grid-cols-3"
+        options={[
+          { value: 'dark', label: 'Dark' },
+          { value: 'light', label: 'Light' },
+          { value: 'system', label: 'Match system' },
+        ]}
+      />
+      <Switch label="Compact sidebar" hint="Show icons only on wide screens." checked={sidebar === 'collapsed'} onChange={(on) => setSidebar(on ? 'collapsed' : 'expanded')} />
+      <p className="text-sm text-fg-3">Saved in this browser as soon as you choose.</p>
+    </div>
+  );
+}
+
+function Detection({ value, set, errors }: FieldProps) {
+  const query = useIpDetection();
+  const row = (label: string, ip: string | null | undefined, service?: string, ms?: number, error?: string) => (
+    <li className="px-3 py-2.5 text-sm">
+      <StatusIndicator tone={ip ? 'ok' : 'neutral'}>{label}</StatusIndicator>
+      <span className="ml-3 break-all">{ip ? <Private>{ip}</Private> : <span className="text-fg-2">{error || 'Not available'}</span>}</span>
+      {ip && <span className="block pl-[22px] text-fg-3">{service}, {formatMs(ms)}</span>}
+    </li>
+  );
+  return (
+    <div className="space-y-5">
+      <Field label="IPv4 mirrors" error={errors.ipv4SourceUrls} hint="URLs that answer with the caller's address as plain text, separated by commas. They are tried in this order.">
+        {(p) => <Textarea {...p} rows={3} spellCheck={false} value={value.ipv4SourceUrls} onChange={(e) => set({ ipv4SourceUrls: e.target.value })} />}
+      </Field>
+      <Field label="IPv6 mirrors" error={errors.ipv6SourceUrls}>
+        {(p) => <Textarea {...p} rows={2} spellCheck={false} value={value.ipv6SourceUrls} onChange={(e) => set({ ipv6SourceUrls: e.target.value })} />}
+      </Field>
+      <div className="border-t pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 text-fg-2">Test uses the saved mirrors.</p>
+          <Button icon={LocateFixed} loading={query.isFetching} onClick={() => query.refetch()}>
+            Test detection
+          </Button>
+        </div>
+        {query.error && <p role="alert" className="mt-3 text-sm text-bad-text">{(query.error as Error).message}</p>}
+        {query.data && (
+          <ul className="mt-3 divide-y rounded border">
+            {row('IPv4', query.data.ipv4, query.data.ipv4Service, query.data.ipv4LatencyMs, query.data.ipv4Error)}
+            {row('IPv6', query.data.ipv6, query.data.ipv6Service, query.data.ipv6LatencyMs, query.data.ipv6Error)}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Privacy() {
+  const { isPrivate, setPrivate, hideDomains, setHideDomains } = usePrefs();
+  return (
+    <div className="space-y-5">
+      <Switch label="Privacy mode" hint="Masks IPv4 and IPv6 addresses everywhere, also in log text and messages." checked={isPrivate} onChange={setPrivate} />
+      <Switch label="Hide domain names too" hint="Applies while privacy mode is on." checked={hideDomains} onChange={setHideDomains} />
+      <ul className="list-disc space-y-1 border-t pl-5 pt-5 text-sm text-fg-2">
+        <li>Copy buttons for addresses are turned off while they are masked.</li>
+        <li>CSV exports and copied events contain the masked text.</li>
+        <li>Form fields show real values, because you need them to edit.</li>
+        <li>This hides text on screen. The server still sends the values to the browser, so it does not protect against someone who can use this dashboard.</li>
+      </ul>
+    </div>
+  );
+}
+
+function Homelab() {
+  const items: [string, React.ReactNode][] = [
+    ['Access boundary', 'PulseDNS has no login. Keep it on a private network or VPN, or behind a reverse proxy that asks for a login.'],
+    ['Trusted hosts', <>State-changing requests from other websites are refused by checking their origin. Behind a proxy or custom host name, list it in the <code className="font-mono text-sm">TRUSTED_HOSTS</code> environment variable.</>],
+    ['Credential encryption', <>The Cloudflare token and the Discord webhook are stored with AES-256-GCM. The key is <code className="font-mono text-sm">ENCRYPTION_KEY</code>. Back it up, because stored credentials cannot be read without it.</>],
+    ['Agent tokens', <>Each agent has its own token, stored as a hash. Revoke one under <Link href="/agents" className={textLink}>Remote agents</Link>.</>],
+  ];
+  return (
+    <dl className="divide-y">
+      {items.map(([term, text]) => (
+        <div key={term} className="py-4 first:pt-0 last:pb-0">
+          <dt className="font-medium">{term}</dt>
+          <dd className="mt-1 max-w-[70ch] text-fg-2">{text}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function SystemHealth({ system }: { system: Record<string, any> }) {
+  const live = useStats().data?.metrics;
+  const isActive = (live?.workerStatus ?? system.workerStatus) === 'active';
+  const heartbeat = live?.lastHeartbeat ?? system.lastHeartbeat;
+  const n = (v: number) => v.toLocaleString('en');
+  return (
+    <Details
+      items={[
+        ['Scheduler', <StatusIndicator key="w" tone={isActive ? 'ok' : heartbeat ? 'bad' : 'neutral'}>{isActive ? 'Running' : heartbeat ? 'Stopped' : 'Not started'}</StatusIndicator>],
+        ['Last heartbeat', <Time key="h" value={heartbeat} />],
+        ['Database', <StatusIndicator key="d" tone={system.database === 'connected' ? 'ok' : 'bad'}>{system.database === 'connected' ? 'Connected' : system.database}</StatusIndicator>],
+        ['Domains', n(system.stats.zones)],
+        ['DNS records', n(system.stats.records)],
+        ['DDNS jobs', n(system.stats.jobs)],
+        ['Recorded runs', n(system.stats.executions)],
+      ]}
+    />
+  );
+}
+
+type Check = { name: string; ok: boolean; detail: string; ms: number };
+
+function Diagnostics({ system }: { system: Record<string, any> }) {
+  const [checks, setChecks] = useState<Check[]>([]);
+  const { busy, submit } = useSubmit();
+  const providers = useStats().data?.connectedProviders ?? [];
+  const { mask } = usePrefs();
+  const run = () =>
+    submit(async () => {
+      setChecks([]);
+      const check = async (name: string, work: () => Promise<{ ok: boolean; detail: string }>) => {
+        const start = performance.now();
+        const result = await work().catch((err: Error) => ({ ok: false, detail: err.message }));
+        setChecks((all) => [...all, { name, ...result, ms: performance.now() - start }]);
+      };
+      await check('Application and database', async () => {
+        const h = await api('/api/health');
+        return { ok: h.status === 'healthy' || h.status === 'ok', detail: `Status ${h.status}` };
+      });
+      await check('Scheduler', async () => {
+        const s = await api('/api/dashboard/stats');
+        const ok = s.metrics.workerStatus === 'active';
+        return { ok, detail: ok ? 'Heartbeat is recent' : 'No recent heartbeat. Check ENABLE_WORKER and the container log.' };
+      });
+      await check('Public address', async () => {
+        const ip = await api<IpDetection>('/api/ip/detect');
+        const found = [ip.ipv4 && 'IPv4', ip.ipv6 && 'IPv6'].filter(Boolean);
+        return { ok: found.length > 0, detail: found.length ? `Found ${found.join(' and ')}` : 'No detection service answered' };
+      });
+      for (const p of providers) {
+        await check(p.name, async () => {
+          const r = await api(`/api/providers/${p.id}`, 'POST');
+          return { ok: !!r.success, detail: r.message ?? '' };
+        });
+      }
+    });
+  const report = [
+    `PulseDNS ${system.version}, Node.js ${system.nodeVersion}, ${system.platform}`,
+    ...checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'}  ${c.name}: ${c.detail} (${Math.round(c.ms)} ms)`),
+  ].join('\n');
+  return (
+    <div className="space-y-4">
+      <p className="text-fg-2">Checks the database, the scheduler, address detection and each connected provider. Nothing is changed in DNS.</p>
+      <div className="flex gap-2">
+        <Button icon={Play} variant="primary" loading={busy} onClick={run}>
+          Run checks
+        </Button>
+        {checks.length > 0 && !busy && <CopyButton value={mask(report)} label="Copy report" />}
+      </div>
+      <ul aria-live="polite" className={clsx('divide-y', checks.length > 0 && 'rounded border')}>
+        {checks.map((c) => (
+          <li key={c.name} className="flex flex-wrap items-baseline justify-between gap-x-4 px-3 py-2.5">
+            <StatusIndicator tone={c.ok ? 'ok' : 'bad'}>
+              {c.name}: {c.ok ? 'passed' : 'failed'}
+            </StatusIndicator>
+            <span className="text-sm text-fg-3">{formatMs(c.ms)}</span>
+            <span className="w-full break-words pl-[22px] text-sm text-fg-2">{mask(c.detail)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const REPO = 'https://github.com/sudo-baoz/DDNS-Dashbroad';
+
+function About({ system }: { system: Record<string, any> }) {
+  return (
+    <>
+      <Details items={[['PulseDNS', `v${system.version}`], ['Node.js', system.nodeVersion], ['Platform', system.platform]]} />
+      <ul className="mt-5 flex flex-wrap gap-x-6 gap-y-2 border-t pt-5">
+        {[
+          ['Source code', REPO],
+          ['Agent documentation', `${REPO}/blob/main/docs/REMOTE-AGENT.md`],
+          ['Report a problem', `${REPO}/issues`],
+        ].map(([label, href]) => (
+          <li key={href}>
+            <a href={href} target="_blank" rel="noreferrer" className={textLink}>
+              {label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
