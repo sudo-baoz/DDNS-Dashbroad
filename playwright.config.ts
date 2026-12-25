@@ -3,13 +3,16 @@ import { defineConfig, devices } from '@playwright/test';
 
 // The suite runs the production build on its own port and database, with every external service
 // replaced by test-support/stub-services.cjs. It never touches a running instance or real DNS.
-const PORT = 3100;
-const STUB_PORT = 4010;
-const DATABASE_URL = `file:${path.resolve(__dirname, 'prisma', 'e2e.db')}`;
+// Tests share one instance, so they run one by one. To run projects at the same time, start each in
+// its own process with a different E2E_SLOT: every slot has its own ports and database.
+const SLOT = Number(process.env.E2E_SLOT ?? 0);
+const PORT = 3100 + SLOT;
+const STUB_PORT = 4010 + SLOT;
+const DATABASE_URL = `file:${path.resolve(__dirname, 'prisma', SLOT ? `e2e-${SLOT}.db` : 'e2e.db')}`;
 
 export default defineConfig({
   testDir: './e2e',
-  testIgnore: '**/screenshots.spec.ts', // rewrites tracked images; run with `npm run screenshots`
+  testIgnore: 'demo/**', // read-only suites with their own servers: playwright.demo.config.ts
   timeout: 30000,
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
@@ -18,6 +21,9 @@ export default defineConfig({
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: `http://localhost:${PORT}`,
+    locale: 'en-US',
+    timezoneId: 'UTC',
+    actionTimeout: 10_000,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
@@ -36,6 +42,10 @@ export default defineConfig({
         viewport: { width: 390, height: 844 },
       },
     },
+    // Other engines run the tests of the core flows. The mobile projects are emulation, not devices.
+    { name: 'Firefox', grep: /@critical/, use: { ...devices['Desktop Firefox'], viewport: { width: 1440, height: 900 } } },
+    { name: 'WebKit', grep: /@critical/, use: { ...devices['Desktop Safari'], viewport: { width: 1440, height: 900 } } },
+    { name: 'Mobile Safari', grep: /@critical/, use: { ...devices['iPhone 14'] } },
   ],
   webServer: [
     {
