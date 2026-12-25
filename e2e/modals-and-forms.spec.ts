@@ -1,9 +1,12 @@
 import { test, expect } from '@playwright/test';
+import { resetInstance } from './support/instance';
+
+test.beforeEach(({ request }) => resetInstance(request));
 
 test.describe('Modal & Interactive Forms Suite (Homelab Mode)', () => {
   test('Cloudflare Connect Modal & Job Modal Interactivity', async ({ page }) => {
     // 1. Test Cloudflare Connect Modal
-    await page.goto('http://localhost:3000/integrations');
+    await page.goto('/integrations');
     await page.click('button:has-text("Connect Account")');
 
     // Verify modal is visible
@@ -22,7 +25,7 @@ test.describe('Modal & Interactive Forms Suite (Homelab Mode)', () => {
     await expect(page.getByRole('heading', { name: 'Connect Cloudflare Account' })).not.toBeVisible();
 
     // 2. Test Create DDNS Job Modal
-    await page.goto('http://localhost:3000/jobs');
+    await page.goto('/jobs');
     await page.locator('button:has-text("Create First Job"), button:has-text("Create DDNS Job")').first().click();
 
     await expect(page.getByRole('heading', { name: 'Create Automated DDNS Job' })).toBeVisible();
