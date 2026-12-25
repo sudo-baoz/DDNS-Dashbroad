@@ -111,6 +111,19 @@ else
   exit 1
 fi
 
+# Verify every V2 page, and the styles, scripts and fonts they load
+for page in domains records jobs agents analytics activity notifications integrations settings onboarding; do
+  curl -fsS -o /dev/null "http://localhost:${HOST_PORT}/${page}" || { echo "ERROR: /${page} did not load"; exit 1; }
+done
+ROOT_HTML=$(curl -fsS "http://localhost:${HOST_PORT}/")
+ASSETS=$(grep -oE '/_next/static/[^"\\ ]+\.(css|js)' <<<"${ROOT_HTML}" | sort -u)
+STYLES=$(grep '\.css$' <<<"${ASSETS}")
+FONTS=$(for css in ${STYLES}; do curl -fsS "http://localhost:${HOST_PORT}${css}"; done | grep -oE '/_next/static/media/[^)"]+\.woff2' | sort -u)
+for asset in ${ASSETS} ${FONTS:?"ERROR: the styles name no font"}; do
+  curl -fsS -o /dev/null "http://localhost:${HOST_PORT}${asset}" || { echo "ERROR: ${asset} is missing"; exit 1; }
+done
+echo ">>> Every page loads, with $(wc -w <<<"${ASSETS} ${FONTS}" | tr -d ' ') styles, scripts and fonts"
+
 # Verify dashboard stats endpoint
 STATS_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${HOST_PORT}/api/dashboard/stats" || true)
 if [ "${STATS_CODE}" = "200" ]; then

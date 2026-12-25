@@ -105,7 +105,7 @@ jobs:
   e2e-tests:
     name: Playwright E2E Browser Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
       DATABASE_URL: 'file:./prisma/pulsedns.db'
@@ -123,10 +123,11 @@ jobs:
         run: npm ci
 
       - name: Install Playwright Browsers
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium firefox webkit
 
-      # Builds the production app, then runs every spec on desktop and mobile. The Playwright
-      # config migrates a dedicated database and starts the app and its stub services.
+      # Builds the production app, then runs every spec on desktop and mobile Chromium, and the core
+      # flows on Firefox, WebKit and mobile WebKit. The Playwright config migrates a dedicated
+      # database and starts the app and its stub services.
       - name: Build & Run Playwright Tests
         run: npm run test:e2e
 
@@ -141,7 +142,56 @@ jobs:
           retention-days: 7
 
   # ----------------------------------------------------------------------------
-  # 4. Docker Build & Runtime Smoke Test
+  # 4. Interface Tests: navigation, dashboard, responsive, accessibility, visual regression
+  # ----------------------------------------------------------------------------
+  ui-tests:
+    name: Interface, Accessibility & Visual Regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # The baselines were made in this image. Its version must equal @playwright/test (docs.test.ts checks).
+    container: mcr.microsoft.com/playwright:v1.64.1-noble
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Build Production App
+        run: npm run build
+
+      # Every suite runs even when an earlier one failed, so one run shows every problem
+      - name: Navigation, Dashboard & Experience
+        run: npm run test:ui -- --output test-results/ui
+
+      - name: Responsive Layout at 12 Viewports
+        if: ${{ !cancelled() }}
+        run: npm run test:responsive -- --output test-results/responsive
+
+      - name: Accessibility (axe-core)
+        if: ${{ !cancelled() }}
+        run: npm run test:a11y -- --output test-results/a11y
+
+      - name: Visual Regression
+        if: ${{ !cancelled() }}
+        run: npm run test:visual -- --output test-results/visual
+
+      - name: Upload Traces & Visual Diffs on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interface-test-artifacts
+          path: test-results/
+          retention-days: 7
+
+  # ----------------------------------------------------------------------------
+  # 5. Docker Build & Runtime Smoke Test
   # ----------------------------------------------------------------------------
   docker-smoke:
     name: Docker Build & Runtime Smoke Test
@@ -170,7 +220,7 @@ jobs:
           ./scripts/smoke-test.sh pulsedns:smoke-test 3055
 
   # ----------------------------------------------------------------------------
-  # 5. Security & Vulnerability Scan
+  # 6. Security & Vulnerability Scan
   # ----------------------------------------------------------------------------
   security-scan:
     name: Security & Vulnerability Scan
@@ -212,7 +262,7 @@ jobs:
           exit-code: '0'
 
   # ----------------------------------------------------------------------------
-  # 6. Publish Multi-Platform Image to GHCR (Main & Tags Only)
+  # 7. Publish Multi-Platform Image to GHCR (Main & Tags Only)
   # ----------------------------------------------------------------------------
   publish-ghcr:
     name: Publish Container Image (GHCR)
@@ -222,6 +272,7 @@ jobs:
       - quality
       - unit-tests
       - e2e-tests
+      - ui-tests
       - docker-smoke
       - security-scan
     # Strictly execute on trusted pushes to main, version tags, or authorized manual dispatch
