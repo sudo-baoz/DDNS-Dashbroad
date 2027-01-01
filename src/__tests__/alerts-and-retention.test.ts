@@ -106,7 +106,7 @@ describe('a failing job', () => {
     const job = await createJob('a');
     breakProvider();
     await delays(4);
-    await updateJob(jsonRequest('PATCH', `/api/jobs/${job.id}`, { name: 'fixed' }), { params: { id: job.id } });
+    await updateJob(jsonRequest('PATCH', `/api/jobs/${job.id}`, { name: 'fixed' }), { params: Promise.resolve({ id: job.id }) });
     expect(await getJob()).toMatchObject({ failureCount: 0, nextExecutionAt: null });
   });
 });

@@ -4,16 +4,17 @@ import { logAudit } from '@/lib/audit';
 
 export async function POST(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
 
   try {
-    const result = await executeDDNSJob(params.id, { force: true });
+    const result = await executeDDNSJob(id, { force: true });
 
     await logAudit({
       action: 'JOB_EXECUTE',
       severity: result.status === 'FAILED' ? 'ERROR' : 'SUCCESS',
-      description: `Manual execution of job ${params.id}: ${result.message}`,
+      description: `Manual execution of job ${id}: ${result.message}`,
       metadata: { ...result },
     });
 

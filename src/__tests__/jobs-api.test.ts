@@ -11,11 +11,11 @@ async function create(body: unknown) {
   return { status: res.status, body: await res.json() };
 }
 async function update(id: string, body: unknown) {
-  const res = await PATCH(jsonRequest('PATCH', `/api/jobs/${id}`, body), { params: { id } });
+  const res = await PATCH(jsonRequest('PATCH', `/api/jobs/${id}`, body), { params: Promise.resolve({ id }) });
   return { status: res.status, body: await res.json() };
 }
 async function remove(id: string) {
-  return (await DELETE(jsonRequest('DELETE', `/api/jobs/${id}`), { params: { id } })).status;
+  return (await DELETE(jsonRequest('DELETE', `/api/jobs/${id}`), { params: Promise.resolve({ id }) })).status;
 }
 const isManaged = async (id: string) =>
   (await prisma.dnsRecord.findUniqueOrThrow({ where: { id } })).isManaged;

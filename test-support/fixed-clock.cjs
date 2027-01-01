@@ -11,6 +11,9 @@ if (process.env.FREEZE_CLOCK === 'true') {
     static now() {
       return NOW;
     }
+    // Next.js wraps Date and copies own properties only
+    static parse = RealDate.parse;
+    static UTC = RealDate.UTC;
   };
 }
 

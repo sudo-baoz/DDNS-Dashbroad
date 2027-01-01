@@ -12,7 +12,7 @@ test('UX-01/02/03/04: themes apply, persist without a flash, and follow the syst
   // The document has the saved theme before the application's own scripts have run
   let release = () => {};
   const held = new Promise<void>((r) => (release = r));
-  await page.route('**/_next/static/chunks/**', async (route) => {
+  await page.route('**/_next/static/chunks/**/*.js', async (route) => {
     await held;
     await route.continue();
   });

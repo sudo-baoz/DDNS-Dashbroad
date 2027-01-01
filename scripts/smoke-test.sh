@@ -139,7 +139,7 @@ done
 ROOT_HTML=$(api "http://localhost:${HOST_PORT}/")
 ASSETS=$(grep -oE '/_next/static/[^"\\ ]+\.(css|js)' <<<"${ROOT_HTML}" | sort -u)
 STYLES=$(grep '\.css$' <<<"${ASSETS}")
-FONTS=$(for css in ${STYLES}; do api "http://localhost:${HOST_PORT}${css}"; done | grep -oE '/_next/static/media/[^)"]+\.woff2' | sort -u)
+FONTS=$(for css in ${STYLES}; do api "http://localhost:${HOST_PORT}${css}"; done | grep -oE 'media/[^)"]+\.woff2' | sort -u | sed 's#^#/_next/static/#')
 for asset in ${ASSETS} ${FONTS:?"ERROR: the styles name no font"}; do
   api -o /dev/null "http://localhost:${HOST_PORT}${asset}" || { echo "ERROR: ${asset} is missing"; exit 1; }
 done
@@ -223,6 +223,18 @@ docker run -d \
   "${IMAGE_NAME}"
 wait_until_healthy "after being recreated"
 expect_agents '"lastReportedIPv4":"192.0.2.10"' "after recreating the container"
+
+# The image must still contain everything the key replacement needs
+docker stop "${CONTAINER_NAME}" >/dev/null
+docker run --rm -v "${TEST_DATA_DIR_FRESH}:/app/data" \
+  -e ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+  -e OLD_ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  "${IMAGE_NAME}" node scripts/reencrypt.js
+echo ">>> The re-encryption script runs in the image"
+if docker run --rm --entrypoint sh "${IMAGE_NAME}" -c 'ls node_modules/eslint node_modules/@playwright .env .env.* prisma/*.db 2>/dev/null' | grep -q .; then
+  echo "ERROR: the image contains development packages, .env files or databases"
+  exit 1
+fi
 
 # Stop and remove container for Test 3
 docker stop "${CONTAINER_NAME}" >/dev/null 2>&1

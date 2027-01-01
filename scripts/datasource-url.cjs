@@ -7,9 +7,10 @@ function sqliteFile(url) {
   const rawPath = url.replace(/^file:/, '').split('?')[0];
   if (path.isAbsolute(rawPath)) return rawPath;
 
-  const resolved = path.resolve(process.cwd(), rawPath);
+  // turbopackIgnore: a path known only at run time would pull the whole project into the build
+  const resolved = path.resolve(/* turbopackIgnore: true */ process.cwd(), rawPath);
   // If not found at direct path, check if it exists in prisma/ subdirectory
-  const alt = path.resolve(process.cwd(), 'prisma', path.basename(rawPath));
+  const alt = path.resolve(/* turbopackIgnore: true */ process.cwd(), 'prisma', path.basename(rawPath));
   return !fs.existsSync(resolved) && fs.existsSync(alt) ? alt : resolved;
 }
 

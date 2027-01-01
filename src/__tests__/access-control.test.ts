@@ -6,17 +6,17 @@ import { PATCH as patchSettings } from '@/app/api/settings/route';
 import prisma from '@/lib/prisma';
 import { isTrustedHost } from '@/lib/security';
 import { createSession, isValidSession, SESSION_COOKIE } from '@/lib/session';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { jsonRequest } from '../../test-support/app';
 
 const LAN = '192.168.1.50:3000';
 const PASSWORD = process.env.ADMIN_PASSWORD as string;
 
-/** Send a request through the middleware. Resolves to the status; 200 means it reached the page or route. */
+/** Send a request through the proxy. Resolves to the status; 200 means it reached the page or route. */
 async function send(method: string, path: string, headers: Record<string, string> = {}, signedIn = true) {
   const all: Record<string, string> = { host: LAN, ...headers };
   if (signedIn) all.cookie = `${SESSION_COOKIE}=${await createSession()}`;
-  return middleware(new NextRequest(`http://localhost:3000${path}`, { method, headers: all }));
+  return proxy(new NextRequest(`http://localhost:3000${path}`, { method, headers: all }));
 }
 const status = async (...args: Parameters<typeof send>) => (await send(...args)).status;
 const json = { 'content-type': 'application/json' };
@@ -29,6 +29,29 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.useRealTimers();
+});
+
+describe('response headers', () => {
+  it('scripts need a nonce that is new for every response, and Next.js receives the same one', async () => {
+    const csps = [];
+    for (const path of ['/', '/login']) {
+      const { headers } = await send('GET', path);
+      const csp = headers.get('content-security-policy') as string;
+      expect(csp).toMatch(/script-src 'self' 'nonce-[\w+/=]{20,}' 'strict-dynamic';/);
+      expect(csp).not.toMatch(/script-src[^;]*unsafe/);
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).not.toContain('upgrade-insecure-requests'); // would break plain HTTP on a LAN
+      expect(headers.get('x-middleware-request-content-security-policy')).toBe(csp);
+      csps.push(csp);
+    }
+    expect(csps[0]).not.toBe(csps[1]);
+  });
+
+  it('HSTS is sent only behind HTTPS', async () => {
+    expect((await send('GET', '/')).headers.get('strict-transport-security')).toBeNull();
+    expect((await send('GET', '/', { 'x-forwarded-proto': 'http' })).headers.get('strict-transport-security')).toBeNull();
+    expect((await send('GET', '/', { 'x-forwarded-proto': 'https' })).headers.get('strict-transport-security')).toContain('max-age=');
+  });
 });
 
 describe('the host is checked on every request', () => {
@@ -170,7 +193,7 @@ describe('signing in', () => {
   it('refuses everything when the password is not configured', async () => {
     const cookie = `${SESSION_COOKIE}=${await createSession()}`;
     vi.stubEnv('ADMIN_PASSWORD', '');
-    expect((await middleware(new NextRequest('http://localhost:3000/api/records', { headers: { host: LAN, cookie } }))).status).toBe(401);
+    expect((await proxy(new NextRequest('http://localhost:3000/api/records', { headers: { host: LAN, cookie } }))).status).toBe(401);
   });
 
   it('signing out removes the cookie', async () => {

@@ -76,7 +76,11 @@ PulseDNS uses **GitHub Actions** for automated testing and **GitHub Container Re
 | Playwright E2E Browser Tests | Every flow on desktop and mobile Chromium, core flows on Firefox, WebKit and mobile WebKit |
 | Interface, Accessibility & Visual Regression | `test:ui`, `test:responsive`, `test:a11y` and `test:visual`, in the Playwright container that made the baselines |
 
-Publishing waits for both. The second job is not in the list of required checks of the `main` branch yet; a repository administrator can add it under Settings → Branches.
+Every job uses Node.js 24, like the Docker image.
+
+The security job fails on critical findings of `npm audit` or Trivy. High and lower findings are only listed.
+
+Publishing waits for both browser jobs. The second job is not in the list of required checks of the `main` branch yet; a repository administrator can add it under Settings → Branches.
 
 ### Concurrency
 Pull request runs cancel superseded jobs automatically to save runner minutes:

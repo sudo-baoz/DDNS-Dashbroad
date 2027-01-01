@@ -1,6 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -187,4 +189,29 @@ describe.each(clients)('BUG-02: $name agent', ({ command, script }) => {
     expect((await run({ body: '' }, { AGENT_TOKEN: '' })).code).toBe(1);
     expect((await run({ body: '' }, { IP_MODE: 'ipv5' })).code).toBe(1);
   });
+});
+
+it('the Bash agent does not put the token in the arguments of curl, which "ps" shows to every user', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pulsedns-curl-'));
+  try {
+    // Stands in for curl: notes its arguments and input, and answers like the server
+    fs.writeFileSync(
+      path.join(dir, 'curl'),
+      `#!/usr/bin/env bash
+here=$(dirname "$0")
+case "$*" in
+  *agent/update*) printf '%s' "$*" > "$here/args"; cat > "$here/stdin"; printf '%s\\n200' '${JSON.stringify(response('NO_JOBS'))}' ;;
+  *) echo ${IPV4} ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const shell = 'export PATH="$(cd "$FAKE_CURL" && pwd):$PATH"; exec bash scripts/pulsedns-agent.sh';
+    const run = spawnSync('bash', ['-c', shell], { env: { ...process.env, AGENT_TOKEN: TOKEN, FAKE_CURL: dir.replaceAll('\\', '/') }, encoding: 'utf8' });
+    expect(run).toMatchObject({ status: 0, stderr: '' });
+    expect(fs.readFileSync(path.join(dir, 'args'), 'utf8')).not.toContain(TOKEN);
+    expect(fs.readFileSync(path.join(dir, 'stdin'), 'utf8')).toContain(`Authorization: Bearer ${TOKEN}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

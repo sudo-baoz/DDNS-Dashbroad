@@ -47,7 +47,7 @@ describe('DDNS engine: change detection and history (BUG-03)', () => {
     await enableNotifications();
     await createRecord('a', { content: CURRENT });
     const job = await createJob('a');
-    const res = await runJobRoute(jsonRequest('POST', `/api/jobs/${job.id}/run`), { params: { id: job.id } });
+    const res = await runJobRoute(jsonRequest('POST', `/api/jobs/${job.id}/run`), { params: Promise.resolve({ id: job.id }) });
 
     expect(await res.json()).toMatchObject({ status: 'SUCCESS', message: expect.stringContaining('unchanged') });
     expect(providerCalls('PATCH')).toHaveLength(1);

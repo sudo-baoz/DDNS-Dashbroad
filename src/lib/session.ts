@@ -1,8 +1,4 @@
-// Not from 'jose': the rest of it uses APIs the middleware does not have
-import { SignJWT } from 'jose/jwt/sign';
-import { jwtVerify } from 'jose/jwt/verify';
-
-// Used by the middleware too, so only Web APIs here
+import { jwtVerify, SignJWT } from 'jose';
 
 export const SESSION_COOKIE = 'pulsedns_session';
 export const SESSION_SECONDS = 30 * 24 * 60 * 60;

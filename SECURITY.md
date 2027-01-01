@@ -66,6 +66,8 @@ Before any metadata object is serialized into JSON:
 ## 5. Security Headers
 
 Every HTTP response includes hardening headers:
+- `Content-Security-Policy`: scripts run only with a nonce that is new for every response. Inline styles are allowed, and images from any HTTPS host, for the Discord avatar preview. The policy is set in `src/proxy.ts`.
+- `Strict-Transport-Security` (180 days, this host only), sent only when the reverse proxy sets `X-Forwarded-Proto: https`
 - `X-Frame-Options: DENY` (clickjacking defense)
 - `X-Content-Type-Options: nosniff` (MIME sniffing defense)
 - `X-XSS-Protection: 1; mode=block`

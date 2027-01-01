@@ -5,9 +5,10 @@ import { agentStatus } from '@/lib/agent-status';
 export const dynamic = 'force-dynamic';
 
 /** One agent with its jobs, the address changes it caused and its log entries. Never returns the token hash. */
-export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
   const found = await prisma.remoteAgent.findUnique({
-    where: { id: params.id },
+    where: { id },
     include: { jobs: { include: { record: { select: { id: true, name: true, type: true, content: true } } } } },
   });
   if (!found) return NextResponse.json({ error: 'Agent not found.' }, { status: 404 });

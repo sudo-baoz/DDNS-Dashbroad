@@ -5,8 +5,27 @@ import { isValidSession, SESSION_COOKIE } from './lib/session';
 /** Reachable without signing in. Agents authenticate with their own token inside the route. */
 const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/health', '/api/agent/update', '/icon.svg', '/favicon.ico'];
 
+/**
+ * Scripts run only with the nonce of this response. Styles may be inline because React writes style
+ * attributes. Images may come from any HTTPS host for the Discord avatar preview. There is no
+ * upgrade-insecure-requests: most installations are plain HTTP on a LAN.
+ */
+function contentSecurityPolicy(nonce: string): string {
+  const devOnly = process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''; // React's error overlay
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${devOnly}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: https:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
 // No matcher: the host is checked for every request, including static files
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
   const refusedHost = checkHost(req);
@@ -45,5 +64,17 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(url, 307);
   }
 
-  return NextResponse.next();
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
+  const csp = contentSecurityPolicy(nonce);
+  // Next.js reads the nonce for its own scripts from the request header
+  const headers = new Headers(req.headers);
+  headers.set('Content-Security-Policy', csp);
+  headers.set('x-nonce', nonce);
+  const res = NextResponse.next({ request: { headers } });
+  res.headers.set('Content-Security-Policy', csp);
+  // Only behind an HTTPS proxy: on plain HTTP it would be meaningless
+  if (req.headers.get('x-forwarded-proto') === 'https') {
+    res.headers.set('Strict-Transport-Security', 'max-age=15552000');
+  }
+  return res;
 }

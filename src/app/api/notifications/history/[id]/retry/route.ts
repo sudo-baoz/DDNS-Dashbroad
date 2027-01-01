@@ -4,10 +4,11 @@ import { logAudit } from '@/lib/audit';
 
 export async function POST(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
   try {
-    const updated = await retryDeliveryById(params.id);
+    const updated = await retryDeliveryById(id);
 
     // Trigger immediate batch processing
     processNotificationQueueBatch().catch(() => {});

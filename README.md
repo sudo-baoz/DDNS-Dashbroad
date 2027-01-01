@@ -117,7 +117,7 @@ Only stdout is discarded, so cron can still report errors. Settings, exit codes 
 
 ## Development
 
-Requires Node.js 20 or newer.
+Requires Node.js 20.9 or newer. The Docker image and CI use Node.js 24.
 
 ```bash
 cp .env.example .env
@@ -162,4 +162,4 @@ npm run build && npm run screenshots
 
 ## License
 
-MIT
+[MIT](LICENSE)

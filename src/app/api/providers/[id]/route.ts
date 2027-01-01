@@ -6,11 +6,12 @@ import { logAudit } from '@/lib/audit';
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
 
   const provider = await prisma.providerIntegration.findUnique({
-    where: { id: params.id },
+    where: { id },
   });
 
   if (!provider) {
@@ -18,14 +19,14 @@ export async function DELETE(
   }
 
   await prisma.providerIntegration.delete({
-    where: { id: params.id },
+    where: { id },
   });
 
   await logAudit({
     action: 'PROVIDER_DISCONNECT',
     severity: 'INFO',
     description: `Disconnected provider "${provider.name}" (${provider.provider}).`,
-    metadata: { providerId: params.id },
+    metadata: { providerId: id },
   });
 
   return NextResponse.json({ success: true });
@@ -33,11 +34,12 @@ export async function DELETE(
 
 export async function POST(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
 
   const provider = await prisma.providerIntegration.findUnique({
-    where: { id: params.id },
+    where: { id },
   });
 
   if (!provider) {

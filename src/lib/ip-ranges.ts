@@ -1,4 +1,4 @@
-// Shared with the middleware, which runs without Node.js modules
+// Shared with the proxy and the browser, so no Node.js modules here
 
 /** Octets of an IPv4 address or the eight groups of an IPv6 address; null for anything else. */
 function parseIp(ip: string): number[] | null {

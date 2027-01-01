@@ -6,7 +6,7 @@ import { resolveWindow } from '@/lib/analytics';
 import { addressError, countdown, eventHref, formatRate, timeAgo, toCsv } from '@/lib/format';
 import { evaluateHealth, HealthInput } from '@/lib/health';
 import { MASK, maskText } from '@/lib/privacy';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 
 const NOW = Date.parse('2026-12-25T10:24:30Z');
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000);
@@ -130,7 +130,7 @@ describe('old links', () => {
     ['/setup', '/'],
   ])('%s goes to %s', async (from, to) => {
     const headers = { host: 'localhost:3000', cookie: `${SESSION_COOKIE}=${await createSession()}` };
-    const res = await middleware(new NextRequest(`http://localhost:3000${from}`, { headers }));
+    const res = await proxy(new NextRequest(`http://localhost:3000${from}`, { headers }));
     expect(res.status).toBe(307);
     expect(new URL(res.headers.get('location')!, 'http://localhost:3000').pathname).toBe(to);
   });

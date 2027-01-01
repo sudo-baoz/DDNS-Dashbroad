@@ -83,11 +83,12 @@ fi
 echo "[PulseDNS Agent] Detected IP: $IPV4${IPV4:+${IPV6:+, }}$IPV6"
 echo "[PulseDNS Agent] Sending update to $PULSEDNS_URL/api/agent/update..."
 
+# The token goes through stdin (-K -): arguments are visible to every user of this machine in "ps"
 CURL_EXIT=0
 RESPONSE=$(curl -sS -m "$PULSEDNS_TIMEOUT" -w '\n%{http_code}' -X POST "$PULSEDNS_URL/api/agent/update" \
-  -H "Authorization: Bearer $AGENT_TOKEN" \
+  -K - \
   -H "Content-Type: application/json" \
-  -d "$PAYLOAD") || CURL_EXIT=$?
+  -d "$PAYLOAD" <<< "header = \"Authorization: Bearer $AGENT_TOKEN\"") || CURL_EXIT=$?
 [ "$CURL_EXIT" -eq 0 ] || fail "Request failed (curl exit code $CURL_EXIT)."
 
 HTTP_STATUS="${RESPONSE##*$'\n'}"

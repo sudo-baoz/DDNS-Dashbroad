@@ -104,7 +104,7 @@ export function CopyButton({ value, label, sensitive, className }: { value: stri
   const [copied, setCopied] = useState(false);
   const { isPrivate } = usePrefs();
   const toast = useToast();
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const blocked = sensitive && isPrivate;
 

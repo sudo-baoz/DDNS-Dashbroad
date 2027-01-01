@@ -1,5 +1,5 @@
 # PulseDNS Production Dockerfile
-FROM node:20-alpine AS base
+FROM node:24-alpine AS base
 WORKDIR /app
 RUN apk add --no-cache libc6-compat openssl curl su-exec sqlite
 ENV DATABASE_URL="file:/app/data/pulsedns.db"
@@ -17,7 +17,9 @@ WORKDIR /app
 ENV DATABASE_URL="file:/app/data/pulsedns.db"
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npx prisma generate && npm run build
+RUN npm run build
+# Only what runs in production stays: the server, the Prisma CLI for migrations, and scripts/
+RUN rm -rf .next/cache && npm prune --omit=dev && npx prisma generate
 
 # Stage 3: Runner
 FROM base AS runner
@@ -35,7 +37,7 @@ COPY --chown=node:node --from=builder /app/public ./public
 COPY --chown=node:node --from=builder /app/.next ./.next
 COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/package.json ./package.json
-# `next start` reads instrumentationHook from here; without it the scheduler never starts
+# `next start` reads the security headers from here
 COPY --chown=node:node --from=builder /app/next.config.js ./next.config.js
 COPY --chown=node:node --from=builder /app/prisma ./prisma
 COPY --chown=node:node --from=builder /app/scripts ./scripts

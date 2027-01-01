@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
@@ -250,7 +250,7 @@ jobs:
           echo "- **Total Vulnerabilities**: ${VULN_COUNT}" >> $GITHUB_STEP_SUMMARY
           echo "- **Critical**: ${CRIT_COUNT}" >> $GITHUB_STEP_SUMMARY
           echo "- **High**: ${HIGH_COUNT}" >> $GITHUB_STEP_SUMMARY
-          echo "Audit completed. Report logged."
+          npm audit --audit-level=critical
 
       - name: Run Trivy Vulnerability & Secret Scanner
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -260,6 +260,16 @@ jobs:
           format: 'table'
           severity: 'CRITICAL,HIGH'
           exit-code: '0'
+
+      # The step above also lists high findings; only critical ones stop the pipeline
+      - name: Fail on Critical Findings
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          severity: 'CRITICAL'
+          exit-code: '1'
 
   # ----------------------------------------------------------------------------
   # 7. Publish Multi-Platform Image to GHCR (Main & Tags Only)

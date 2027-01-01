@@ -7,10 +7,11 @@ import { notificationService } from '@/lib/notifications';
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
   const job = await prisma.ddnsJob.findUnique({
-    where: { id: params.id },
+    where: { id },
     include: {
       record: {
         include: {
@@ -35,15 +36,16 @@ export async function GET(
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
   try {
     const input = updateJobSchema.parse(await req.json().catch(() => null));
     const { enabled, name, intervalSeconds, ...target } = input;
 
     const { job, currentJob } = await prisma.$transaction(async (tx) => {
       const currentJob = await tx.ddnsJob.findUnique({
-        where: { id: params.id },
+        where: { id },
         include: { record: true },
       });
       if (!currentJob) throw new JobConfigError('Job not found.', 404);
@@ -65,7 +67,7 @@ export async function PATCH(
       }
 
       const job = await tx.ddnsJob.update({
-        where: { id: params.id },
+        where: { id },
         data: {
           name,
           enabled,
@@ -111,11 +113,12 @@ export async function PATCH(
 
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
   try {
     const job = await prisma.ddnsJob.findUnique({
-      where: { id: params.id },
+      where: { id },
     });
 
     if (!job) {
@@ -123,14 +126,14 @@ export async function DELETE(
     }
 
     await prisma.ddnsJob.delete({
-      where: { id: params.id },
+      where: { id },
     });
 
     await logAudit({
       action: 'JOB_DELETE',
       severity: 'INFO',
       description: `Deleted DDNS job "${job.name}".`,
-      metadata: { jobId: params.id },
+      metadata: { jobId: id },
     });
 
     return NextResponse.json({ success: true });

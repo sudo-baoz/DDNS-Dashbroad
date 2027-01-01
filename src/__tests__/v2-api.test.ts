@@ -29,12 +29,12 @@ describe('secrets never reach the browser', () => {
     const responses = await Promise.all([
       stats(get('/api/dashboard/stats')),
       jobs(get('/api/jobs')),
-      jobDetails(get(`/api/jobs/${job.id}`), { params: { id: job.id } }),
+      jobDetails(get(`/api/jobs/${job.id}`), { params: Promise.resolve({ id: job.id }) }),
       records(get('/api/records')),
       zones(get('/api/zones')),
       providers(get('/api/providers')),
       agents(get('/api/agent/tokens')),
-      agentDetails(get(`/api/agent/tokens/${agentId}`), { params: { id: agentId } }),
+      agentDetails(get(`/api/agent/tokens/${agentId}`), { params: Promise.resolve({ id: agentId }) }),
     ]);
     for (const res of responses) {
       expect(res.status).toBe(200);
@@ -117,7 +117,7 @@ describe('analytics', () => {
 
 describe('agent details', () => {
   it('answers 404 for an unknown agent', async () => {
-    expect((await agentDetails(get('/api/agent/tokens/ghost'), { params: { id: 'ghost' } })).status).toBe(404);
+    expect((await agentDetails(get('/api/agent/tokens/ghost'), { params: Promise.resolve({ id: 'ghost' }) })).status).toBe(404);
   });
 });
 
