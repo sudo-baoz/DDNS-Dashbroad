@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execSync } from 'child_process';
 import path from 'path';
 import fs from 'fs';
-import { PrismaClient } from '@prisma/client';
+import { createPrismaClient } from '../../scripts/prisma-client.cjs';
 
 describe('PulseDNS Database Migration & Data Preservation', () => {
   const testDir = path.resolve(process.cwd(), 'scratch', 'vitest-migrations');
@@ -23,9 +23,7 @@ describe('PulseDNS Database Migration & Data Preservation', () => {
       fs.copyFileSync(backupDbPath, upgradedDbFile);
     } else {
       // Create representative pre-migration database from the original schema, with User, Session and RemoteAgent rows
-      const tempPrisma = new PrismaClient({
-        datasources: { db: { url: `file:${upgradedDbFile}` } },
-      });
+      const tempPrisma = createPrismaClient(`file:${upgradedDbFile}`);
       const initSql = fs.readFileSync('prisma/migrations/20261025000000_init/migration.sql', 'utf8');
       for (const statement of initSql.split(';').filter((part) => part.trim())) {
         await tempPrisma.$executeRawUnsafe(statement);
@@ -43,9 +41,7 @@ describe('PulseDNS Database Migration & Data Preservation', () => {
     }
 
     // Verify pre-conditions
-    const prePrisma = new PrismaClient({
-      datasources: { db: { url: `file:${upgradedDbFile}` } },
-    });
+    const prePrisma = createPrismaClient(`file:${upgradedDbFile}`);
     const preUsers: any[] = await prePrisma.$queryRawUnsafe('SELECT count(*) as count FROM User');
     const preSessions: any[] = await prePrisma.$queryRawUnsafe('SELECT count(*) as count FROM Session');
     const preAgents: any[] = await prePrisma.$queryRawUnsafe('SELECT count(*) as count FROM RemoteAgent');
@@ -62,9 +58,7 @@ describe('PulseDNS Database Migration & Data Preservation', () => {
     });
 
     // Verify post-conditions
-    const postPrisma = new PrismaClient({
-      datasources: { db: { url: `file:${upgradedDbFile}` } },
-    });
+    const postPrisma = createPrismaClient(`file:${upgradedDbFile}`);
 
     // Tables in sqlite_master
     const tables: any[] = await postPrisma.$queryRawUnsafe(
@@ -121,9 +115,7 @@ describe('PulseDNS Database Migration & Data Preservation', () => {
       stdio: 'pipe',
     });
 
-    const freshPrisma = new PrismaClient({
-      datasources: { db: { url: `file:${freshDbFile}` } },
-    });
+    const freshPrisma = createPrismaClient(`file:${freshDbFile}`);
 
     const tables: any[] = await freshPrisma.$queryRawUnsafe(
       "SELECT name FROM sqlite_master WHERE type='table'"

@@ -11,6 +11,7 @@ WORKDIR /app
 RUN apk add --no-cache libc6-compat openssl
 ENV DATABASE_URL="file:/app/data/pulsedns.db"
 COPY package.json package-lock.json ./
+COPY prisma.config.js ./
 COPY prisma ./prisma
 RUN npm ci
 COPY . .
@@ -19,6 +20,7 @@ RUN npm run build && rm -rf .next/cache
 # Stage 2: Production packages for the target platform: the server, and the Prisma CLI for migrations
 FROM base AS deps
 COPY package.json package-lock.json ./
+COPY prisma.config.js ./
 COPY prisma ./prisma
 RUN npm ci --omit=dev && npx prisma generate
 
@@ -41,6 +43,7 @@ COPY --chown=node:node --from=builder /app/package.json ./package.json
 # `next start` reads the security headers from here
 COPY --chown=node:node --from=builder /app/next.config.js ./next.config.js
 COPY --chown=node:node --from=builder /app/prisma ./prisma
+COPY --chown=node:node --from=builder /app/prisma.config.js ./prisma.config.js
 COPY --chown=node:node --from=builder /app/scripts ./scripts
 
 EXPOSE 3000

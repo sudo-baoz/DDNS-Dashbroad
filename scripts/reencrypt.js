@@ -5,9 +5,9 @@
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const { PrismaClient } = require('@prisma/client');
 const { PUBLIC_KEYS, deriveKey, requireEncryptionKey } = require('./encryption-key.cjs');
 const { sqliteFile } = require('./datasource-url.cjs');
+const { createPrismaClient } = require('./prisma-client.cjs');
 
 // Without Docker, read the same .env files as the server. Variables that are already set win.
 require('@next/env').loadEnvConfig(process.cwd(), false, { info() {}, error: console.error });
@@ -34,7 +34,7 @@ async function reencrypt() {
   if (!fs.existsSync(file)) throw new Error(`Database not found: ${file}`);
   console.log(`>>> [PulseDNS Re-encrypt] Database: ${file}`);
 
-  const prisma = new PrismaClient({ datasources: { db: { url: `file:${file}?connection_limit=1` } } });
+  const prisma = createPrismaClient(`file:${file}`);
   try {
     const counts = await prisma.$transaction(async (tx) => {
       let changed = 0;

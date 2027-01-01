@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '@prisma/client';
+import { createPrismaClient } from '../../scripts/prisma-client.cjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /** Upgrades a database that the previous release created with its own migrations. */
@@ -56,7 +57,7 @@ beforeAll(async () => {
     { env: { ...process.env, DATABASE_URL: url }, stdio: 'pipe' }
   );
 
-  db = new PrismaClient({ datasources: { db: { url } } });
+  db = createPrismaClient(url);
   const seen = 1750000000000;
   for (const [id, ip] of AGENTS) {
     await db.$executeRaw`INSERT INTO "RemoteAgent" (id, name, tokenHash, lastReportedIp, lastSeenAt, updatedAt)
@@ -79,7 +80,7 @@ beforeAll(async () => {
   before = await dump();
   await db.$disconnect();
   migrate();
-  db = new PrismaClient({ datasources: { db: { url } } }); // the old connection cached the old columns
+  db = createPrismaClient(url); // the old connection cached the old columns
 });
 
 afterAll(async () => {
@@ -120,8 +121,8 @@ describe('DB-14/18: upgrading an existing database', () => {
 
   it('DB-15: the migrations produce exactly the schema in schema.prisma', () => {
     const cli = (args: string[]) =>
-      execFileSync('node', ['node_modules/prisma/build/index.js', ...args], { stdio: 'pipe' }).toString();
-    const diff = cli(['migrate', 'diff', '--from-url', url, '--to-schema-datamodel', 'prisma/schema.prisma', '--script']);
+      execFileSync('node', ['node_modules/prisma/build/index.js', ...args], { env: { ...process.env, DATABASE_URL: url }, stdio: 'pipe' }).toString();
+    const diff = cli(['migrate', 'diff', '--from-config-datasource', '--to-schema', 'prisma/schema.prisma', '--script']);
     // Tables archived from the old login system are outside the schema
     expect(diff.replace(/^--.*$/gm, '').trim()).toBe('');
   });

@@ -2,6 +2,10 @@
 
 Migrations run automatically when the Docker container starts. Without Docker, run `npm run db:migrate`. Never use `prisma migrate reset` or `prisma db push` on a database you want to keep.
 
+## Prisma 7
+
+The release that moves from Prisma 5 to 7 reads and writes the same database file; nothing is converted. Connection parameters in `DATABASE_URL`, such as `connection_limit`, no longer have an effect. Installations without Docker need Node.js 20.19 or newer and must run `npm ci` before `npm run db:migrate`.
+
 ## Migration `20270101000000_retry_backoff_and_log_indexes`
 
 Adds `DdnsJob.failureCount` (0 for existing jobs) and time indexes on `DdnsExecution`, `IpHistory` and `AuditLog`. No existing value is changed.

@@ -28,7 +28,7 @@ graph TD
     Cloudflare --> CFAPI[Cloudflare Public API v4]
 
     subgraph "Persistence & Telemetry"
-        Engine --> DB[(Prisma ORM SQLite / Postgres)]
+        Engine --> DB[(Prisma ORM / SQLite)]
         Engine --> Audit[Audit & Structured Logger]
     end
 
@@ -166,7 +166,15 @@ PulseDNS utilizes Next.js server instrumentation (`src/instrumentation.ts`):
 
 ---
 
-## 5. Web Interface
+## 5. Database Access
+
+The server and the scripts create their Prisma client in `scripts/prisma-client.cjs`. It uses Prisma's `better-sqlite3` adapter with one connection, and makes a query wait while another request has a transaction open. Without that, the query would join the transaction and be lost if it rolls back. For the same reason, code inside `prisma.$transaction(async (tx) => ...)` must use `tx`, never `prisma`.
+
+Dates are stored in milliseconds. `prisma.config.js` configures the command line tool. Prisma stays on version 7: version 8 has no upgrade path for SQLite.
+
+---
+
+## 6. Web Interface
 
 Pages live in `src/app/(dashboard)/` and render in the browser with data from the API routes.
 

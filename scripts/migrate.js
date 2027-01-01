@@ -2,11 +2,14 @@
  * PulseDNS Production Database Migration Runner
  * Handles safe schema migrations, legacy table archival, and baselining.
  */
-const { PrismaClient } = require('@prisma/client');
 const { execSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { sqliteFile } = require('./datasource-url.cjs');
+const { createPrismaClient } = require('./prisma-client.cjs');
+
+// Without Docker, read the same .env files as the server. Variables that are already set win.
+require('@next/env').loadEnvConfig(process.cwd(), false, { info() {}, error: console.error });
 
 async function migrate() {
   const dbUrl = process.env.DATABASE_URL || 'file:./prisma/pulsedns.db';
@@ -26,9 +29,7 @@ async function migrate() {
 
     if (fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).size > 0) {
       console.log(`>>> [PulseDNS Migration] Checking existing database file: ${resolvedPath}`);
-      const prisma = new PrismaClient({
-        datasources: { db: { url: `file:${resolvedPath}` } },
-      });
+      const prisma = createPrismaClient(effectiveDbUrl);
 
       try {
         const tablesResult = await prisma.$queryRawUnsafe(

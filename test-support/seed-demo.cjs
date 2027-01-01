@@ -7,10 +7,10 @@
  * by the application: it refuses to run on a database that already holds data.
  */
 const crypto = require('node:crypto');
-const { PrismaClient } = require('@prisma/client');
+const { createPrismaClient } = require('../scripts/prisma-client.cjs');
 const { NOW } = require('./fixed-clock.cjs');
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient(process.env.DATABASE_URL);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

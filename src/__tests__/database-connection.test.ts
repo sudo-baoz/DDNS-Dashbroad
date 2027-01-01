@@ -1,21 +1,48 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import prisma, { enableWal, getDatasourceUrl } from '../lib/prisma';
-
-afterEach(() => vi.unstubAllEnvs());
+import { describe, expect, it } from 'vitest';
+import { createPrismaClient } from '../../scripts/prisma-client.cjs';
+import prisma, { enableWal } from '../lib/prisma';
 
 describe('SQLite connection', () => {
-  it.each([
-    ['file:/app/data/pulsedns.db', '?connection_limit=1'],
-    ['file:/app/data/pulsedns.db?connection_limit=9&socket_timeout=7', '?connection_limit=1&socket_timeout=7'],
-    ['file:./nowhere/app.db?socket_timeout=7', '?socket_timeout=7&connection_limit=1'],
-  ])('%s always uses one connection', (url, query) => {
-    vi.stubEnv('DATABASE_URL', url);
-    const result = getDatasourceUrl() as string;
-    expect(result.slice(result.indexOf('?'))).toBe(query);
-    expect(result.split('?')[0]).toMatch(/(pulsedns|app)\.db$/);
+  it('opens the same file when the URL still has parameters of an older release', async () => {
+    const again = createPrismaClient(`${process.env.DATABASE_URL}?connection_limit=1&socket_timeout=7`);
+    await prisma.auditLog.create({ data: { action: 'x', description: 'same file' } });
+    expect(await again.auditLog.count({ where: { description: 'same file' } })).toBe(1);
+    await again.$disconnect();
+  });
+
+  it('a write of another request survives the rollback of an open transaction', async () => {
+    let write: Promise<unknown> = Promise.resolve();
+    const failing = prisma.$transaction(async (tx) => {
+      await tx.auditLog.create({ data: { action: 'x', description: 'rolled back' } });
+      write = prisma.auditLog.create({ data: { action: 'x', description: 'other request' } });
+      write.catch(() => {});
+      await new Promise((r) => setTimeout(r, 50));
+      throw new Error('undo');
+    });
+    await expect(failing).rejects.toThrow('undo');
+    await write;
+    const saved = await prisma.auditLog.findMany({ where: { description: { in: ['rolled back', 'other request'] } } });
+    expect(saved.map((l) => l.description)).toEqual(['other request']);
+  });
+
+  it('many transactions and single writes at once all succeed', async () => {
+    const entry = (i: number) => ({ data: { action: 'parallel', description: String(i) } });
+    await Promise.all(
+      Array.from({ length: 60 }, (_, i) =>
+        i % 2 ? prisma.auditLog.create(entry(i)) : prisma.$transaction(async (tx) => void (await tx.auditLog.create(entry(i))))
+      )
+    );
+    expect(await prisma.auditLog.count({ where: { action: 'parallel' } })).toBe(60);
+  });
+
+  it('stores dates as milliseconds, like every earlier release', async () => {
+    const createdAt = new Date('2026-01-02T03:04:05.678Z');
+    const { id } = await prisma.auditLog.create({ data: { action: 'x', description: 'date', createdAt } });
+    const [row] = await prisma.$queryRawUnsafe<any[]>(`SELECT typeof("createdAt") AS type, CAST("createdAt" AS TEXT) AS value FROM "AuditLog" WHERE id = '${id}'`);
+    expect(row).toEqual({ type: 'integer', value: String(createdAt.getTime()) });
   });
 
   it('switches an existing database to WAL', async () => {
