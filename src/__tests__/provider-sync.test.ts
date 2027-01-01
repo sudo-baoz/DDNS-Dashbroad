@@ -25,7 +25,7 @@ describe('reading every page from Cloudflare', () => {
     for (let i = 1; i <= 120; i++) stub.zones.push({ id: `extra-${i}`, name: `extra-${i}.example`, status: 'active', paused: false });
     for (let i = 1; i <= 250; i++) remote(`r${i}`, i % 2 ? {} : { type: 'AAAA', content: '2001:db8::1' });
     remote('txt', { type: 'TXT', content: 'hello' });
-    expect((await sync()).status).toBe(200);
+    expect(await (await sync()).json()).toMatchObject({ success: true }); // shows the reason when it fails
     expect(await prisma.dnsZone.count({ where: { providerId: 'provider-1', id: { not: 'z1' } } })).toBe(121);
     expect(await prisma.dnsRecord.count()).toBe(250);
     expect(await prisma.dnsRecord.count({ where: { type: 'TXT' } })).toBe(0);
