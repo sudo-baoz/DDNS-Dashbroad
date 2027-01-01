@@ -1,5 +1,5 @@
 import { expect, test } from './support/instance';
-import { SERVER_SECRETS } from './support/session';
+import { SERVER_SECRETS } from '../test-support/session';
 
 test('@critical a visitor signs in, lands on the page they wanted, and signs out', async ({ page, context }) => {
   await context.clearCookies();

@@ -1,5 +1,5 @@
 import { expect, Page, test as base } from '@playwright/test';
-import { signedIn } from '../support/session';
+import { signedIn } from '../../test-support/session';
 import { NOW } from '../../test-support/fixed-clock.cjs';
 
 /** The three seeded instances started by playwright.demo.config.ts. */

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
-import { SERVER_SECRETS } from './e2e/support/session';
+import { SERVER_SECRETS } from './test-support/session';
 
 // The suite runs the production build on its own port and database, with every external service
 // replaced by test-support/stub-services.cjs. It never touches a running instance or real DNS.
@@ -19,7 +19,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   workers: 1,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  reporter: process.env.CI ? [['list'], ['github'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: `http://localhost:${PORT}`,
     locale: 'en-US',

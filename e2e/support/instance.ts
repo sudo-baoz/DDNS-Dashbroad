@@ -1,5 +1,5 @@
 import { APIRequestContext, expect, Page, test as base } from '@playwright/test';
-import { signedIn } from './session';
+import { signedIn } from '../../test-support/session';
 
 export const STUB = `http://127.0.0.1:${4010 + Number(process.env.E2E_SLOT ?? 0)}`;
 

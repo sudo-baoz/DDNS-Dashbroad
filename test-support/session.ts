@@ -1,4 +1,4 @@
-import { createSession, SESSION_COOKIE } from '../../src/lib/session';
+import { createSession, SESSION_COOKIE } from '../src/lib/session';
 
 /** The same values the Playwright configurations give to the servers. */
 export const SERVER_SECRETS = { ENCRYPTION_KEY: '0123456789abcdef'.repeat(4), ADMIN_PASSWORD: 'correct horse battery' };

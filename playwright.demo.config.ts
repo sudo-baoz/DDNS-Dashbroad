@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
-import { SERVER_SECRETS } from './e2e/support/session';
+import { SERVER_SECRETS } from './test-support/session';
 
 /**
  * Suites that only read: layout, accessibility, visual regression and the README images. They run
@@ -38,7 +38,7 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  reporter: process.env.CI ? [['list'], ['github'], ['html', { open: 'never' }]] : 'list',
   // One set of baselines, made in the Playwright container; see docs/UI-TESTING.md
   snapshotPathTemplate: 'e2e/demo/baselines/{arg}{ext}',
   expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.002, animations: 'disabled' } },
