@@ -231,7 +231,7 @@ docker run --rm -v "${TEST_DATA_DIR_FRESH}:/app/data" \
   -e OLD_ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
   "${IMAGE_NAME}" node scripts/reencrypt.js
 echo ">>> The re-encryption script runs in the image"
-if docker run --rm --entrypoint sh "${IMAGE_NAME}" -c 'ls node_modules/eslint node_modules/@playwright .env .env.* prisma/*.db 2>/dev/null' | grep -q .; then
+if docker run --rm --entrypoint sh "${IMAGE_NAME}" -c 'ls node_modules/eslint node_modules/typescript .env .env.* prisma/*.db 2>/dev/null' | grep -q .; then
   echo "ERROR: the image contains development packages, .env files or databases"
   exit 1
 fi
