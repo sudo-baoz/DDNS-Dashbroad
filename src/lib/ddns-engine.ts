@@ -1,5 +1,6 @@
 import prisma from './prisma';
 import { decryptText } from './crypto';
+import { isPublicIp } from './ip-ranges';
 import { getProviderAdapter } from './providers/factory';
 import { ProviderApiError } from './providers/types';
 import {
@@ -322,6 +323,10 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
     const isValid = job.ipVersion === 'IPv6' ? isValidIPv6(desiredIp) : isValidIPv4(desiredIp);
     if (!isValid) {
       throw new Error(`Detected IP "${desiredIp}" is not a valid ${job.ipVersion} address.`);
+    }
+    // Earlier releases stored private addresses reported by agents
+    if (!isPublicIp(desiredIp)) {
+      throw new Error(`"${desiredIp}" is not a public address, so it was not written to DNS.`);
     }
 
     const { record } = job;

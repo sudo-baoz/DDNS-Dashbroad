@@ -36,6 +36,7 @@ Requires Python 3, Bash and curl on the `PATH`. Every test file gets its own mig
 | `v2-api.test.ts` | Analytics, zone sync, record refresh, filters, and that no response contains a secret |
 | `v2-logic.test.ts` | Health and agent status rules, privacy masking, CSV, time and address formatting, redirects |
 | `docs.test.ts` | Commands and settings named in the documentation exist |
+| `access-control.test.ts` | Host and origin checks, sign-in, sessions |
 | `encryption-key.test.ts` | Refused keys, startup, and moving stored secrets to a new key |
 | `database-connection.test.ts` | One SQLite connection for every installation, WAL |
 | `ip-detector`, `crypto`, `cloudflare`, `notifications`, `homelab-security` | The underlying libraries |

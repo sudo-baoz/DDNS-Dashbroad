@@ -1,4 +1,6 @@
+import dns from 'node:dns/promises';
 import net from 'node:net';
+import { isPublicIp } from './ip-ranges';
 
 // Strict IPv4 validation regex
 const IPV4_REGEX = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
@@ -20,13 +22,12 @@ export const DEFAULT_IPV6_SERVICES = [
 ];
 
 /**
- * Validate if a string is a valid public IPv4 address.
+ * Validate if a string is a valid IPv4 address, public or not.
  */
 export function isValidIPv4(ip: string): boolean {
   if (!ip || typeof ip !== 'string') return false;
   const trimmed = ip.trim();
   if (net.isIPv4(trimmed) && IPV4_REGEX.test(trimmed)) {
-    // Avoid private/loopback if needed, or allow all valid IPv4
     return true;
   }
   return false;
@@ -77,28 +78,56 @@ export interface IPDetectionResult {
   latencyMs: number;
 }
 
+const MAX_REDIRECTS = 3;
+
+/** Throws unless the URL is http(s) and every address its host resolves to is public. */
+async function assertPublicUrl(url: URL) {
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('only http and https are allowed');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true })).map((a) => a.address);
+  if (!addresses.length || !addresses.every(isPublicIp)) throw new Error('the address is on a private network');
+}
+
 /**
- * Fetch text from an endpoint with strict timeout.
+ * Fetch text from a mirror with strict timeout. Every hop must lead to a public address, so a mirror
+ * cannot be used to reach services on this network.
+ * shortcut: fetch resolves the name again, so a mirror that changes its DNS answer in between gets one
+ * blind request through; its answer is never shown. Pin the address with an undici Agent if that matters.
  */
-async function fetchWithTimeout(url: string, timeoutMs: number = 5000): Promise<string> {
+async function fetchWithTimeout(service: string, timeoutMs: number = 5000): Promise<string> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(new Error('timed out')), timeoutMs);
+  const timedOut = new Promise<never>((_, reject) =>
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason))
+  );
+
+  const load = async () => {
+    let url = new URL(service);
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      await assertPublicUrl(url);
+      const res = await fetch(url, {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'PulseDNS-DDNS-Engine/1.0',
+          Accept: 'text/plain',
+        },
+      });
+      const location = res.status >= 300 && res.status < 400 && res.headers.get('location');
+      if (location) {
+        await res.body?.cancel();
+        url = new URL(location, url);
+        continue;
+      }
+      // Nothing the other side wrote may appear in the message, not even the status text
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.text()).trim();
+    }
+    throw new Error('too many redirects');
+  };
 
   try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'PulseDNS-DDNS-Engine/1.0',
-        Accept: 'text/plain',
-      },
-    });
-
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    }
-
-    const text = await res.text();
-    return text.trim();
+    return await Promise.race([load(), timedOut]); // DNS lookups cannot be aborted
   } finally {
     clearTimeout(timer);
   }
@@ -114,14 +143,14 @@ export async function detectPublicIPv4(services: string[] = DEFAULT_IPV4_SERVICE
   for (const service of services) {
     try {
       const response = await fetchWithTimeout(service.trim(), timeoutMs);
-      if (isValidIPv4(response)) {
+      if (isValidIPv4(response) && isPublicIp(response)) {
         return {
           ip: response,
           serviceUsed: service.trim(),
           latencyMs: Date.now() - start,
         };
       } else {
-        lastError = `Service ${service} returned invalid IPv4: "${response.substring(0, 50)}"`;
+        lastError = `Service ${service} did not return a public IPv4 address`;
       }
     } catch (err: any) {
       lastError = `Failed ${service}: ${err.message}`;
@@ -147,14 +176,14 @@ export async function detectPublicIPv6(services: string[] = DEFAULT_IPV6_SERVICE
   for (const service of services) {
     try {
       const response = await fetchWithTimeout(service.trim(), timeoutMs);
-      if (isValidIPv6(response)) {
+      if (isValidIPv6(response) && isPublicIp(response)) {
         return {
           ip: response,
           serviceUsed: service.trim(),
           latencyMs: Date.now() - start,
         };
       } else {
-        lastError = `Service ${service} returned invalid IPv6: "${response.substring(0, 50)}"`;
+        lastError = `Service ${service} did not return a public IPv6 address`;
       }
     } catch (err: any) {
       lastError = `Failed ${service}: ${err.message}`;

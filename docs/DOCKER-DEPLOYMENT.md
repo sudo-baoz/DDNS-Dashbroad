@@ -2,7 +2,7 @@
 
 This guide covers deploying PulseDNS using the pre-built, verified multi-architecture Docker images published to **GitHub Container Registry (GHCR)**.
 
-> **Homelab Security Architecture**: PulseDNS is designed as a single-instance, trusted-network dashboard. No user login or registration is required. Deploy within a private LAN (RFC 1918), Tailscale / WireGuard VPN mesh, or behind an authenticated reverse proxy (e.g., Traefik, Caddy, Authelia). Do not bind the unauthenticated dashboard directly to a public IP without network-level access control.
+> **Homelab Security Architecture**: PulseDNS is a single-instance dashboard for trusted networks. It is protected by one admin password (`ADMIN_PASSWORD`). Deploy within a private LAN (RFC 1918), Tailscale / WireGuard VPN mesh, or behind an authenticated reverse proxy (e.g., Traefik, Caddy, Authelia). Do not publish it on a public IP over plain HTTP: the password and the session would be readable on the way.
 
 ---
 
@@ -14,8 +14,8 @@ Run the verified production image directly:
 # 1. Create a persistent data directory for SQLite
 mkdir -p ./pulsedns-data
 
-# 2. Create the encryption key once. Without quotes: docker would make them part of the key
-[ -e .env ] || (umask 077; echo "ENCRYPTION_KEY=$(openssl rand -hex 32)" > .env)
+# 2. Create the encryption key and the admin password once. Without quotes: docker would make them part of the value
+[ -e .env ] || (umask 077; printf 'ENCRYPTION_KEY=%s\nADMIN_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 16)" > .env)
 
 # 3. Run the container (binding to 127.0.0.1 for local/reverse-proxy access)
 docker run -d \
@@ -35,8 +35,9 @@ Keep `.env`. Stored credentials cannot be read without the key in it, and every 
 
 > **Started with an earlier version of this guide?** It generated the key on the command line, so the key exists only inside the container. Save it **before** removing the container:
 > `docker exec pulsedns printenv | grep '^ENCRYPTION_KEY=' > .env`
+> Then add a line `ADMIN_PASSWORD=` with a password of at least 12 characters.
 
-Open your browser at `http://localhost:3000` to immediately view your Operational Overview. No login or account creation required.
+Open your browser at `http://localhost:3000` and sign in with the `ADMIN_PASSWORD` from `.env`.
 
 ---
 
@@ -62,8 +63,10 @@ services:
       - PORT=3000
       - DATABASE_URL=file:/app/data/pulsedns.db
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
       - ENABLE_WORKER=true
       - DNS_RECONCILE_INTERVAL_MINUTES=${DNS_RECONCILE_INTERVAL_MINUTES:-30}
+      - TRUSTED_HOSTS=${TRUSTED_HOSTS:-}
       - TRUSTED_ORIGINS=${TRUSTED_ORIGINS:-}
     volumes:
       - pulsedns_data:/app/data
@@ -89,10 +92,11 @@ ENCRYPTION_KEY=$(openssl rand -hex 32)
 
 cat <<EOF > .env
 ENCRYPTION_KEY=${ENCRYPTION_KEY}
+ADMIN_PASSWORD=$(openssl rand -hex 16)
 PORT=3000
 HOST_BIND=127.0.0.1
-# Optional: Comma-separated list of trusted hostnames or reverse-proxy URLs
-# TRUSTED_ORIGINS="http://192.168.1.50:3000,http://pulsedns.home.arpa"
+# Needed for every host name other than localhost, private IP addresses, *.local and *.home.arpa
+# TRUSTED_HOSTS=ddns.homelab.lan
 EOF
 
 # Restrict file permissions
@@ -119,7 +123,11 @@ The container entrypoint automatically adjusts volume permissions on `/app/data`
 
 ## 3. Reverse Proxy & Network Access
 
-Place PulseDNS behind a reverse proxy for TLS encryption and access control.
+Place PulseDNS behind a reverse proxy for TLS encryption.
+
+- Add the public name to `TRUSTED_HOSTS` in `.env` (here `ddns.homelab.lan`). Without it every request, including agent reports, is answered with 403.
+- The proxy must pass the original `Host` header on, as both examples do. `X-Forwarded-Host` is ignored. If the proxy cannot do that, list the full origin: `TRUSTED_HOSTS=https://ddns.homelab.lan`.
+- Another container that calls `http://pulsedns:3000` needs `pulsedns` in `TRUSTED_HOSTS` too.
 
 ### Caddy Example
 ```caddy
@@ -160,6 +168,8 @@ server {
 PulseDNS container images are versioned with semantic release tags and `:latest`.
 
 Database migrations run automatically when the container starts. Back up first; see [Database Upgrade & Rollback](DATABASE-UPGRADE.md).
+
+Since the release with a login, `ADMIN_PASSWORD` must be set in `.env` before upgrading, and custom host names must be listed in `TRUSTED_HOSTS`. If you keep your own `docker-compose.yml`, add both variables to its `environment`.
 
 Releases that refuse unsafe keys exit at startup if `ENCRYPTION_KEY` is missing, an example value or shorter than 32 characters. In that case, [replace the key](DATABASE-UPGRADE.md#replace-the-encryption-key) as part of the upgrade.
 

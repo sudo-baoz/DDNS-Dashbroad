@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+import { SERVER_SECRETS } from './e2e/support/session';
 
 /**
  * Suites that only read: layout, accessibility, visual regression and the README images. They run
@@ -19,7 +20,7 @@ const server = (variant: 'demo' | 'empty' | 'outage', port: number) => {
     env: {
       PORT: String(port),
       DATABASE_URL: `file:${file}`,
-      ENCRYPTION_KEY: '0123456789abcdef'.repeat(4),
+      ...SERVER_SECRETS,
       ENABLE_WORKER: 'false',
       FREEZE_CLOCK: 'true',
       TZ: 'UTC',

@@ -1,5 +1,6 @@
 'use client';
 
+import { usePathname } from 'next/navigation';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Analytics } from './analytics';
 import type { HealthIssue, HealthStatus } from './health';
@@ -13,11 +14,15 @@ export async function api<T = any>(url: string, method = 'GET', body?: unknown):
   try {
     res = await fetch(url, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: method === 'GET' ? undefined : { 'Content-Type': 'application/json' }, // required for every change
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new ApiError('PulseDNS cannot be reached. Check your connection to the server.');
+  }
+  if (res.status === 401 && window.location.pathname !== '/login') {
+    const { pathname, search } = window.location;
+    window.location.assign(`/login?next=${encodeURIComponent(pathname + search)}`);
   }
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(data?.error || data?.message || `The server answered with HTTP ${res.status}.`);
@@ -176,7 +181,7 @@ const query = (params: Record<string, string | number | null | undefined>) =>
   ).toString();
 
 export const useStats = () =>
-  useQuery({ queryKey: ['stats'], queryFn: () => api<Stats>('/api/dashboard/stats'), ...live });
+  useQuery({ queryKey: ['stats'], queryFn: () => api<Stats>('/api/dashboard/stats'), ...live, enabled: usePathname() !== '/login' });
 export const useIpDetection = () =>
   useQuery({
     queryKey: ['ip'],

@@ -15,12 +15,23 @@ RETRY_INTERVAL=1
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+ADMIN_PASSWORD="smoke-test-password"
+COOKIES="$(mktemp)"
+
 echo "========================================================"
 echo "Starting PulseDNS Comprehensive Container Smoke Test"
 echo "Image: ${IMAGE_NAME}"
 echo "Port: ${HOST_PORT}"
 echo "Container: ${CONTAINER_NAME}"
 echo "========================================================"
+
+# curl with the session cookie and the headers every change needs
+api() {
+  curl -fsS -b "${COOKIES}" -H "Content-Type: application/json" -H "Origin: http://localhost:${HOST_PORT}" "$@"
+}
+api_code() {
+  curl -s -b "${COOKIES}" -o /dev/null -w "%{http_code}" "$@"
+}
 
 wait_until_healthy() {
   for i in $(seq 1 "${MAX_RETRIES}"); do
@@ -38,7 +49,7 @@ wait_until_healthy() {
 # Fail unless the agents API output contains the given text
 expect_agents() {
   local agents
-  agents=$(curl -fsS "http://localhost:${HOST_PORT}/api/agent/tokens")
+  agents=$(api "http://localhost:${HOST_PORT}/api/agent/tokens")
   if [[ "${agents}" != *"$1"* ]]; then
     echo "ERROR: expected $1 $2, got: ${agents}"
     docker logs "${CONTAINER_NAME}"
@@ -55,6 +66,7 @@ cleanup() {
   docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   docker run --rm -v /tmp:/tmp alpine rm -rf "${TEST_DATA_DIR_FRESH}" "${TEST_DATA_DIR_UPGRADE}" >/dev/null 2>&1 || \
     rm -rf "${TEST_DATA_DIR_FRESH}" "${TEST_DATA_DIR_UPGRADE}" >/dev/null 2>&1 || true
+  rm -f "${COOKIES}"
   echo ">>> Cleanup complete."
 }
 trap cleanup EXIT
@@ -77,6 +89,7 @@ docker run -d \
   -e HOSTNAME="0.0.0.0" \
   -e NODE_ENV="production" \
   -e ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  -e ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
   -e DATABASE_URL="file:/app/data/pulsedns.db" \
   -e ENABLE_WORKER="true" \
   "${IMAGE_NAME}"
@@ -101,10 +114,18 @@ if [ "${HEALTHY}" -ne 1 ]; then
   exit 1
 fi
 
-# Verify root page (no login redirect)
-ROOT_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${HOST_PORT}/" || true)
+# Nothing is readable before signing in, or under a foreign host name
+[ "$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${HOST_PORT}/api/records")" = "401" ] \
+  && [ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: evil.attacker.com" "http://localhost:${HOST_PORT}/")" = "403" ] \
+  || { echo "ERROR: the dashboard is readable without signing in or under a foreign host"; exit 1; }
+api -c "${COOKIES}" -X POST "http://localhost:${HOST_PORT}/api/auth/login" -d "{\"password\":\"${ADMIN_PASSWORD}\"}"
+echo ""
+echo ">>> Access is refused without a session, and signing in works"
+
+# Verify root page
+ROOT_CODE=$(api_code "http://localhost:${HOST_PORT}/" || true)
 if [ "${ROOT_CODE}" = "200" ]; then
-  echo ">>> Root page loaded immediately without login redirect (HTTP 200)"
+  echo ">>> Root page loaded (HTTP 200)"
 else
   echo "ERROR: Root page returned unexpected HTTP status: ${ROOT_CODE}"
   docker logs "${CONTAINER_NAME}"
@@ -113,19 +134,19 @@ fi
 
 # Verify every V2 page, and the styles, scripts and fonts they load
 for page in domains records jobs agents analytics activity notifications integrations settings onboarding; do
-  curl -fsS -o /dev/null "http://localhost:${HOST_PORT}/${page}" || { echo "ERROR: /${page} did not load"; exit 1; }
+  api -o /dev/null "http://localhost:${HOST_PORT}/${page}" || { echo "ERROR: /${page} did not load"; exit 1; }
 done
-ROOT_HTML=$(curl -fsS "http://localhost:${HOST_PORT}/")
+ROOT_HTML=$(api "http://localhost:${HOST_PORT}/")
 ASSETS=$(grep -oE '/_next/static/[^"\\ ]+\.(css|js)' <<<"${ROOT_HTML}" | sort -u)
 STYLES=$(grep '\.css$' <<<"${ASSETS}")
-FONTS=$(for css in ${STYLES}; do curl -fsS "http://localhost:${HOST_PORT}${css}"; done | grep -oE '/_next/static/media/[^)"]+\.woff2' | sort -u)
+FONTS=$(for css in ${STYLES}; do api "http://localhost:${HOST_PORT}${css}"; done | grep -oE '/_next/static/media/[^)"]+\.woff2' | sort -u)
 for asset in ${ASSETS} ${FONTS:?"ERROR: the styles name no font"}; do
-  curl -fsS -o /dev/null "http://localhost:${HOST_PORT}${asset}" || { echo "ERROR: ${asset} is missing"; exit 1; }
+  api -o /dev/null "http://localhost:${HOST_PORT}${asset}" || { echo "ERROR: ${asset} is missing"; exit 1; }
 done
 echo ">>> Every page loads, with $(wc -w <<<"${ASSETS} ${FONTS}" | tr -d ' ') styles, scripts and fonts"
 
 # Verify dashboard stats endpoint
-STATS_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${HOST_PORT}/api/dashboard/stats" || true)
+STATS_CODE=$(api_code "http://localhost:${HOST_PORT}/api/dashboard/stats" || true)
 if [ "${STATS_CODE}" = "200" ]; then
   echo ">>> Dashboard stats API verified accessible (HTTP 200)"
 else
@@ -135,7 +156,7 @@ else
 fi
 
 # Verify /api/auth/me is removed (HTTP 404)
-AUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${HOST_PORT}/api/auth/me" || true)
+AUTH_CODE=$(api_code "http://localhost:${HOST_PORT}/api/auth/me" || true)
 if [ "${AUTH_CODE}" = "404" ]; then
   echo ">>> /api/auth/me confirmed absent (HTTP 404)"
 else
@@ -143,7 +164,7 @@ else
 fi
 
 # Verify /api/notifications/settings endpoint accessible
-NOTIF_CODE=$(curl -s -o /tmp/notif_settings.json -w "%{http_code}" "http://localhost:${HOST_PORT}/api/notifications/settings" || true)
+NOTIF_CODE=$(curl -s -b "${COOKIES}" -o /tmp/notif_settings.json -w "%{http_code}" "http://localhost:${HOST_PORT}/api/notifications/settings" || true)
 if [ "${NOTIF_CODE}" = "200" ]; then
   echo ">>> /api/notifications/settings verified accessible (HTTP 200)"
   cat /tmp/notif_settings.json
@@ -155,8 +176,8 @@ else
 fi
 
 # Report both address families through the API, then check they persist
-AGENT_TOKEN=$(curl -fsS -X POST "http://localhost:${HOST_PORT}/api/agent/tokens" \
-  -H "Content-Type: application/json" -d '{"name":"smoke-agent"}' | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+AGENT_TOKEN=$(api -X POST "http://localhost:${HOST_PORT}/api/agent/tokens" \
+  -d '{"name":"smoke-agent"}' | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 curl -fsS -X POST "http://localhost:${HOST_PORT}/api/agent/update" \
   -H "Authorization: Bearer ${AGENT_TOKEN}" -H "Content-Type: application/json" \
   -d '{"ipv4":"192.0.2.10","ipv6":"2001:db8::10"}' | grep -q '"status":"NO_JOBS"'
@@ -166,7 +187,7 @@ expect_agents '"lastReportedIPv6":"2001:db8::10"' "after the dual-stack report"
 # The scheduler must be running without any browser connected
 WORKER_LIVE=0
 for i in $(seq 1 "${MAX_RETRIES}"); do
-  if curl -fsS "http://localhost:${HOST_PORT}/api/health" | grep -q '"worker":"active"'; then
+  if api "http://localhost:${HOST_PORT}/api/health" | grep -q '"worker":"active"'; then
     WORKER_LIVE=1
     break
   fi
@@ -198,6 +219,7 @@ docker run -d \
   -p "${HOST_PORT}:3000" \
   -v "${TEST_DATA_DIR_FRESH}:/app/data" \
   -e ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  -e ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
   "${IMAGE_NAME}"
 wait_until_healthy "after being recreated"
 expect_agents '"lastReportedIPv4":"192.0.2.10"' "after recreating the container"
@@ -215,6 +237,7 @@ if timeout 60 docker run --rm --name "${CONTAINER_NAME}" "${IMAGE_NAME}" >/tmp/p
 fi
 docker run --rm -v "${TEST_DATA_DIR_FRESH}:/app/data" \
   -e ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  -e ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
   "${IMAGE_NAME}" node scripts/reencrypt.js | grep "Done: 0 re-encrypted"
 echo ">>> A missing key is refused and the re-encryption script runs in the image"
 
@@ -255,6 +278,7 @@ docker run -d \
   -e HOSTNAME="0.0.0.0" \
   -e NODE_ENV="production" \
   -e ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  -e ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
   -e DATABASE_URL="file:/app/data/pulsedns.db" \
   -e ENABLE_WORKER="true" \
   "${IMAGE_NAME}"

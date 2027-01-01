@@ -18,7 +18,8 @@ export type AuditAction =
   | 'AGENT_REPORT'
   | 'AGENT_TOKEN_CREATE'
   | 'AGENT_TOKEN_REVOKE'
-  | 'SETTINGS_UPDATE';
+  | 'SETTINGS_UPDATE'
+  | 'LOGIN_FAILED';
 
 export type AuditSeverity = 'INFO' | 'WARN' | 'ERROR' | 'SUCCESS';
 

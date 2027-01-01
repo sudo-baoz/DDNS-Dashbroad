@@ -46,9 +46,10 @@ describe('ENCRYPTION_KEY validation', () => {
 });
 
 describe('server startup', () => {
-  async function exitCode(key: string) {
+  async function exitCode(key: string, password = 'correct horse battery') {
     vi.stubEnv('NEXT_RUNTIME', 'nodejs');
     vi.stubEnv('ENCRYPTION_KEY', key);
+    vi.stubEnv('ADMIN_PASSWORD', password);
     const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
       throw new Error(`exit ${code}`);
     });
@@ -65,6 +66,10 @@ describe('server startup', () => {
     expect(await exitCode('')).toBe('exit 1');
     expect(await exitCode(DEFAULT_KEY)).toBe('exit 1');
     expect(await exitCode(NEW_KEY)).toBe('started');
+  });
+
+  it.each(['', ' '.repeat(20), 'elevenchars'])('stops the process for the admin password "%s"', async (password) => {
+    expect(await exitCode(NEW_KEY, password)).toBe('exit 1');
   });
 });
 

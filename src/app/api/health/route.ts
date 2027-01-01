@@ -21,10 +21,11 @@ export async function GET() {
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
+    console.error('[PulseDNS] Healthcheck failed:', err);
     return NextResponse.json(
       {
         status: 'unhealthy',
-        error: err.message || 'Healthcheck failed',
+        error: 'Healthcheck failed', // anyone can read this; the cause is in the log
         timestamp: new Date().toISOString(),
       },
       { status: 503 }

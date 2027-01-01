@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { Activity, Bell, EyeOff, Info, LocateFixed, Network, Palette, Play, Radio, Server, Shield, SlidersHorizontal, Stethoscope, type LucideIcon } from 'lucide-react';
+import { Activity, Bell, EyeOff, Info, LocateFixed, LogOut, Network, Palette, Play, Radio, Server, Shield, SlidersHorizontal, Stethoscope, type LucideIcon } from 'lucide-react';
 import clsx from 'clsx';
 import { api, useInvalidate, useIpDetection, useSettings, useStats, type IpDetection } from '@/lib/queries';
 import { formatInterval, formatMs } from '@/lib/format';
@@ -26,7 +26,7 @@ const SECTIONS: Section[] = [
   { id: 'network', label: 'Network', icon: Network, description: 'Outgoing requests to find your address.', finds: ['Request timeout'] },
   { id: 'detection', label: 'IP detection', icon: LocateFixed, description: 'Services that tell PulseDNS its public address.', finds: ['IPv4 mirrors', 'IPv6 mirrors', 'Test detection'] },
   { id: 'privacy', label: 'Privacy', icon: EyeOff, description: 'Hide addresses while sharing your screen.', finds: ['Privacy mode', 'Hide domain names'] },
-  { id: 'security', label: 'Homelab settings', icon: Shield, description: 'How PulseDNS is meant to be exposed, and what protects it.', finds: ['Access boundary', 'Trusted hosts', 'Credential encryption', 'Agent tokens'] },
+  { id: 'security', label: 'Homelab settings', icon: Shield, description: 'How PulseDNS is meant to be exposed, and what protects it.', finds: ['Access boundary', 'Trusted hosts', 'Credential encryption', 'Agent tokens', 'Sign out'] },
   { id: 'system', label: 'System health', icon: Activity, description: 'State of the scheduler and the database.', finds: ['Scheduler', 'Heartbeat', 'Database', 'Stored data'] },
   { id: 'diagnostics', label: 'Diagnostics', icon: Stethoscope, description: 'Check each part of the system on request.', finds: ['Run checks', 'Copy report'] },
   { id: 'about', label: 'About', icon: Info, description: 'Version and links.', finds: ['Version', 'Node.js', 'Documentation'] },
@@ -271,20 +271,31 @@ function Privacy() {
 
 function Homelab() {
   const items: [string, React.ReactNode][] = [
-    ['Access boundary', 'PulseDNS has no login. Keep it on a private network or VPN, or behind a reverse proxy that asks for a login.'],
-    ['Trusted hosts', <>State-changing requests from other websites are refused by checking their origin. Behind a proxy or custom host name, list it in the <code className="font-mono text-sm">TRUSTED_HOSTS</code> environment variable.</>],
+    ['Access boundary', <>Everything except the health check and agent reports needs the password in <code className="font-mono text-sm">ADMIN_PASSWORD</code>. Changing it signs every browser out. Use HTTPS outside your own network.</>],
+    ['Trusted hosts', <>PulseDNS answers only under local addresses, .local and .home.arpa names. List any other host name in the <code className="font-mono text-sm">TRUSTED_HOSTS</code> environment variable.</>],
     ['Credential encryption', <>The Cloudflare token and the Discord webhook are stored with AES-256-GCM. The key is <code className="font-mono text-sm">ENCRYPTION_KEY</code>. Back it up, because stored credentials cannot be read without it.</>],
     ['Agent tokens', <>Each agent has its own token, stored as a hash. Revoke one under <Link href="/agents" className={textLink}>Remote agents</Link>.</>],
   ];
+  const { busy, submit } = useSubmit();
+  const signOut = () =>
+    submit(async () => {
+      await api('/api/auth/logout', 'POST');
+      window.location.assign('/login');
+    });
   return (
-    <dl className="divide-y">
-      {items.map(([term, text]) => (
-        <div key={term} className="py-4 first:pt-0 last:pb-0">
-          <dt className="font-medium">{term}</dt>
-          <dd className="mt-1 max-w-[70ch] text-fg-2">{text}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      <dl className="divide-y">
+        {items.map(([term, text]) => (
+          <div key={term} className="py-4 first:pt-0 last:pb-0">
+            <dt className="font-medium">{term}</dt>
+            <dd className="mt-1 max-w-[70ch] text-fg-2">{text}</dd>
+          </div>
+        ))}
+      </dl>
+      <Button icon={LogOut} loading={busy} onClick={signOut} className="mt-5">
+        Sign out
+      </Button>
+    </>
   );
 }
 

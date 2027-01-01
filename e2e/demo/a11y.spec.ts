@@ -26,6 +26,17 @@ for (const theme of ['dark', 'light'] as const) {
   }
 }
 
+test.describe('without a session', () => {
+  test.use({ expectErrors: true }); // the page asks whether a session exists
+  for (const theme of ['dark', 'light'] as const) {
+    test(`sign in, ${theme}`, async ({ page, context }) => {
+      await context.clearCookies();
+      await visit(page, '/login', theme);
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+});
+
 test('menus and the command palette', async ({ page }) => {
   await visit(page, '/');
   await page.getByRole('button', { name: /^Notifications/ }).click();

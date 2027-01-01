@@ -31,6 +31,10 @@ ENCRYPTION_KEY=$(openssl rand -hex 32)
 # Set encryption key in .env
 sed -i "s/replace-with-64-char-hex-key-generate-via-openssl-rand-hex-32/$ENCRYPTION_KEY/" .env
 
+# Set the admin password; write it down
+sed -i "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=$(openssl rand -hex 16)/" .env
+grep ADMIN_PASSWORD .env
+
 # 4. Launch container
 docker compose up -d --build
 ```
@@ -46,7 +50,7 @@ curl http://localhost:3000/api/health
 
 ## 2. Reverse Proxy Configuration
 
-PulseDNS natively handles HTTP in local environments and HTTPS behind TLS-terminating proxies.
+PulseDNS natively handles HTTP in local environments and HTTPS behind TLS-terminating proxies. Add the public name to `TRUSTED_HOSTS` in `.env` (`TRUSTED_HOSTS=ddns.yourdomain.com`), otherwise every request is answered with 403. The proxy must pass the `Host` header on, as these examples do.
 
 ### Caddy (Recommended for Auto-HTTPS)
 ```caddy
@@ -100,6 +104,7 @@ cd /opt/pulsedns
 npm ci
 cp .env.example .env
 sed -i "s/replace-with-64-char-hex-key-generate-via-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env
+sed -i "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=$(openssl rand -hex 16)/" .env
 npm run db:migrate
 npm run build
 ```

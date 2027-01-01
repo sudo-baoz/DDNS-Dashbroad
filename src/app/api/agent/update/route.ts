@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { hashToken } from '@/lib/crypto';
 import { getIpVersion, isSameIp, normalizeIp } from '@/lib/ip-detector';
+import { isPublicIp } from '@/lib/ip-ranges';
 import { executeDDNSJob, JobExecutionResult } from '@/lib/ddns-engine';
 import { logAudit } from '@/lib/audit';
 import { notificationService } from '@/lib/notifications';
@@ -31,20 +32,13 @@ function parseReportedIps(body: unknown): ReportedIps {
       const wanted = field === 'ip' ? 'IP' : expected;
       throw new Error(`Invalid IP address detected: ${JSON.stringify(value)} is not a valid ${wanted} address.`);
     }
+    if (!isPublicIp(value as string)) {
+      throw new Error(`${value} is a private, loopback or otherwise non-public address and cannot be used in public DNS.`);
+    }
     // Explicit family fields come after `ip`, so they win when both are present
     reported[version === 'IPv4' ? 'ipv4' : 'ipv6'] = normalizeIp(value as string);
   }
   return reported;
-}
-
-/** Fall back to the connection's address for clients that could not detect their own. */
-function readRequestIp(req: NextRequest): ReportedIps {
-  const raw = req.headers.get('x-forwarded-for')?.split(',')[0] || req.headers.get('x-real-ip') || '';
-  // Dual-stack sockets present IPv4 clients as ::ffff:a.b.c.d
-  const ip = raw.trim().replace(/^::ffff:(?=\d+\.)/i, '');
-  const version = getIpVersion(ip);
-  if (!version) throw new Error(`Invalid IP address detected: "${ip || 'null'}"`);
-  return version === 'IPv4' ? { ipv4: ip } : { ipv6: normalizeIp(ip) };
 }
 
 function summarize(results: JobExecutionResult[]) {
@@ -102,7 +96,10 @@ export async function POST(req: NextRequest) {
         }
       }
       reported = parseReportedIps(body);
-      if (!reported.ipv4 && !reported.ipv6) reported = readRequestIp(req);
+      // Never guessed from the connection: behind a proxy or on a LAN that is a private address
+      if (!reported.ipv4 && !reported.ipv6) {
+        throw new Error('No IP address in the request. Send "ipv4", "ipv6" or "ip".');
+      }
     } catch (err: any) {
       return reject(400, err.message);
     }

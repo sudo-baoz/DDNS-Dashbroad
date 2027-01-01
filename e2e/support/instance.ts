@@ -1,6 +1,10 @@
 import { APIRequestContext, expect, Page, test as base } from '@playwright/test';
+import { signedIn } from './session';
 
 export const STUB = `http://127.0.0.1:${4010 + Number(process.env.E2E_SLOT ?? 0)}`;
+
+/** Changes need the dashboard's own origin, which a browser adds by itself. */
+export const ORIGIN = { Origin: `http://localhost:${3100 + Number(process.env.E2E_SLOT ?? 0)}` };
 
 export async function call(
   api: APIRequestContext,
@@ -8,7 +12,7 @@ export async function call(
   url: string,
   data?: unknown
 ) {
-  const res = await api[method](url, { data });
+  const res = await api[method](url, { data, headers: { 'Content-Type': 'application/json', ...ORIGIN } });
   expect(res.ok(), `${method} ${url}: ${await res.text()}`).toBeTruthy();
   return res.json();
 }
@@ -78,6 +82,7 @@ export class App {
 /** Every test starts with an empty instance and must end without an uncaught browser exception. */
 export const test = base.extend<{ app: App; isConnected: boolean }>({
   isConnected: [true, { option: true }],
+  storageState: async ({}, use) => use(await signedIn()),
   app: [
     async ({ request, page, isConnected }, use) => {
       const errors: string[] = [];

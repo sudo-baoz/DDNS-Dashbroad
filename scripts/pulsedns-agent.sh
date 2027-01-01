@@ -76,14 +76,11 @@ if [ "$IP_MODE" = "dual" ]; then
 elif [ -n "$IPV4$IPV6" ]; then
   # "ip" is understood by every server version
   PAYLOAD="{\"ip\": \"$IPV4$IPV6\"}"
-elif [ "$IP_MODE" = "ipv6" ]; then
-  fail "Could not detect a public IPv6 address. Nothing was reported."
 else
-  echo "[PulseDNS Agent] Could not reach public IP mirrors. Falling back to server-side socket detection."
-  PAYLOAD="{}"
+  fail "Could not detect a public IPv${IP_MODE#ipv} address. Nothing was reported."
 fi
 
-[ "$PAYLOAD" = "{}" ] || echo "[PulseDNS Agent] Detected IP: $IPV4${IPV4:+${IPV6:+, }}$IPV6"
+echo "[PulseDNS Agent] Detected IP: $IPV4${IPV4:+${IPV6:+, }}$IPV6"
 echo "[PulseDNS Agent] Sending update to $PULSEDNS_URL/api/agent/update..."
 
 CURL_EXIT=0

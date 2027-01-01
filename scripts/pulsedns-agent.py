@@ -104,14 +104,11 @@ def main():
         # "ip" is understood by every server version
         ip = ipv4 or ipv6
         missing = []
-        if not ip and IP_MODE == "ipv6":
-            fail("Could not detect a public IPv6 address. Nothing was reported.")
-        payload = {"ip": ip} if ip else {}
+        if not ip:
+            fail(f"Could not detect a public {IP_MODE.replace('ip', 'IP')} address. Nothing was reported.")
+        payload = {"ip": ip}
 
-    if payload:
-        print(f"[PulseDNS Agent] Detected IP: {', '.join(payload.values())}")
-    else:
-        print("[PulseDNS Agent] Could not reach public IP mirrors. Falling back to server-side socket detection.")
+    print(f"[PulseDNS Agent] Detected IP: {', '.join(payload.values())}")
 
     req = urllib.request.Request(
         f"{PULSEDNS_URL}/api/agent/update",

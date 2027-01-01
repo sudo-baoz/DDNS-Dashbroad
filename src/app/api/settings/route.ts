@@ -3,6 +3,7 @@ import { z } from 'zod';
 import prisma from '@/lib/prisma';
 import { logAudit } from '@/lib/audit';
 import { isWorkerAlive } from '@/lib/health';
+import { isPrivateIp } from '@/lib/ip-ranges';
 import pkg from '../../../../package.json';
 
 export const dynamic = 'force-dynamic';
@@ -48,13 +49,18 @@ const isTimezone = (value: string) => {
     return false;
   }
 };
+const isLocalHost = (host: string) => host === 'localhost' || isPrivateIp(host.replace(/^\[|\]$/g, ''));
 const mirrorList = (family: string) =>
   z.string().refine(
     (value) => {
       const urls = value.split(',').map((u) => u.trim()).filter(Boolean);
       return urls.length > 0 && urls.every((u) => /^https?:\/\//i.test(u) && URL.canParse(u));
     },
-    `${family} mirrors must be a comma-separated list of http(s) URLs.`
+    { message: `${family} mirrors must be a comma-separated list of http(s) URLs.`, abort: true }
+  ).refine(
+    // Names are checked when they are used, because what they resolve to can change
+    (value) => value.split(',').map((u) => u.trim()).filter(Boolean).every((u) => !isLocalHost(new URL(u).hostname)),
+    `${family} mirrors cannot be addresses on a private network.`
   );
 const seconds = (label: string, max: number) =>
   z.coerce.number(`${label} must be a number.`).int(`${label} must be a whole number.`).max(max, `${label} cannot exceed ${max} seconds.`);

@@ -32,6 +32,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   return (
     <>
+      {/* The shell of every page needs this; ask for it together with the code, not after it */}
+      <link rel="preload" href="/api/dashboard/stats" as="fetch" crossOrigin="anonymous" />
       <a
         href="#main"
         onClick={(e) => {

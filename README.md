@@ -21,9 +21,9 @@
 - **Covers other networks.** A small agent on a remote machine reports its own IPv4 and IPv6 address.
 - **Says what is wrong.** One overall state, every cause under it, and a link to where it can be fixed.
 - **Reports to Discord**, with quiet hours, a cooldown, digests and a delivery history.
-- **Protects credentials.** Provider tokens are encrypted with AES-256-GCM, agent tokens are stored as SHA-256 hashes, and changes require a trusted origin.
+- **Protects credentials.** Provider tokens are encrypted with AES-256-GCM, agent tokens are stored as SHA-256 hashes, and the dashboard is protected by a password.
 
-There is no login. PulseDNS is made for private networks: a LAN, Tailscale, or a reverse proxy with its own authentication. Read [Security](SECURITY.md) before exposing it. Cloudflare is the only supported DNS provider today.
+PulseDNS is made for private networks: a LAN, Tailscale, or a reverse proxy with HTTPS. One admin password protects the dashboard. Read [Security](SECURITY.md) before exposing it. Cloudflare is the only supported DNS provider today.
 
 ## Quick start with Docker
 
@@ -32,12 +32,13 @@ git clone https://github.com/sudo-baoz/DDNS-Dashbroad.git
 cd DDNS-Dashbroad
 cp .env.example .env
 openssl rand -hex 32          # put the result in .env as ENCRYPTION_KEY
+nano .env                     # also set ADMIN_PASSWORD, at least 12 characters
 docker compose up -d --build
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and choose **Start setup**. You need a Cloudflare API token with `Zone:Read` and `DNS:Edit`.
+Open [http://localhost:3000](http://localhost:3000) sign in, and choose **Start setup**. To use another host name than `localhost`, a private IP address, `*.local` or `*.home.arpa`, add it to `TRUSTED_HOSTS` in `.env`. You need a Cloudflare API token with `Zone:Read` and `DNS:Edit`.
 
-The database is `./data/pulsedns.db`. PulseDNS does not start without a real `ENCRYPTION_KEY`. Keep the key: without it, stored credentials cannot be read. Upgrading an installation that used the example key or none? [Replace the key](docs/DATABASE-UPGRADE.md#replace-the-encryption-key) first. A prebuilt image is at `ghcr.io/sudo-baoz/ddns-dashbroad`. More in [Docker deployment](docs/DOCKER-DEPLOYMENT.md).
+The database is `./data/pulsedns.db`. PulseDNS does not start without a real `ENCRYPTION_KEY` and `ADMIN_PASSWORD`. Keep the key: without it, stored credentials cannot be read. Upgrading an installation that used the example key or none? [Replace the key](docs/DATABASE-UPGRADE.md#replace-the-encryption-key) first. A prebuilt image is at `ghcr.io/sudo-baoz/ddns-dashbroad`. More in [Docker deployment](docs/DOCKER-DEPLOYMENT.md).
 
 ## A look around
 
@@ -120,7 +121,7 @@ Requires Node.js 20 or newer.
 
 ```bash
 cp .env.example .env
-openssl rand -hex 32          # put the result in .env as ENCRYPTION_KEY
+openssl rand -hex 32          # put the result in .env as ENCRYPTION_KEY, and set ADMIN_PASSWORD
 npm ci
 npx prisma generate
 npm run db:migrate

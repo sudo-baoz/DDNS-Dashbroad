@@ -32,7 +32,7 @@ The token is shown once, when the agent is created. If it is lost, revoke the ag
 | 0 | The IP was accepted and every job succeeded or needed no change, or the agent has no enabled jobs for that IP family |
 | 1 | Any job failed, HTTP status was not 200, the response was invalid, the request timed out or failed, or a requested IP could not be detected |
 
-The reason is printed to stderr. If only one address is found in `dual` mode, that one is still reported and the exit code is 1. In `ipv4` mode, when no mirror answers, the server uses the address of the connection instead.
+The reason is printed to stderr. If only one address is found in `dual` mode, that one is still reported and the exit code is 1. When no mirror answers, nothing is sent. Reports of private, loopback, link-local or CGNAT addresses are refused with HTTP 400.
 
 ## API
 
@@ -42,7 +42,7 @@ The reason is printed to stderr. If only one address is found in `dual` mode, th
 { "ipv4": "192.0.2.10", "ipv6": "2001:db8::10" }
 ```
 
-Send either field or both. A family that is not sent keeps its stored address, and only jobs of the reported families run. The older form `{ "ip": "192.0.2.10" }` accepts either family. An invalid address rejects the whole request with HTTP 400 and stores nothing.
+Send either field or both. A family that is not sent keeps its stored address, and only jobs of the reported families run. The older form `{ "ip": "192.0.2.10" }` accepts either family. A missing, invalid or non-public address rejects the whole request with HTTP 400 and stores nothing.
 
 ```json
 {
@@ -71,10 +71,11 @@ Errors return HTTP 400 (invalid input), 401 (unknown token) or 500, with `succes
 
 ## Compatibility
 
-- **Older agents, new server**: they keep working. They ignore `success`, so replace them to get useful exit codes.
+- **Older agents, new server**: they keep working, except that a report without an address, sent when no mirror answered, is now refused. They ignore `success`, so replace them to get useful exit codes.
 - **New agents, older server**: `ipv4` and `ipv6` modes work. `dual` mode exits with an error, because older servers ignore the new fields.
 
 ## Troubleshooting
 
+- **HTTP 403, "host ... is not allowed"**: add the host name from `PULSEDNS_URL` to `TRUSTED_HOSTS` on the PulseDNS server. Agents do not need the admin password.
 - **AAAA job shows "Waiting for remote agent"**: the agent has not reported IPv6. Use `IP_MODE=dual` or `ipv6` and check that the host has IPv6 connectivity.
 - **"IP was received but DNS is not up to date"**: the agent works, but the provider update failed. The message and the job's execution history give the reason.

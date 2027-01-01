@@ -6,13 +6,17 @@ This document details the security architecture, encryption standards, authentic
 
 ## 1. Homelab Security Model & Design Principles
 
-PulseDNS is intentionally designed as a **single-instance, trusted-network Homelab dashboard**. It eliminates user logins and session management to provide immediate, friction-free access within private networks while strictly enforcing defense-in-depth:
+PulseDNS is a **single-instance dashboard for a trusted network**, protected by one admin password. Run it on a private LAN, in a VPN (Tailscale / WireGuard) or behind a reverse proxy with HTTPS. Over plain HTTP, anyone who can read the network traffic can read the password and the session.
 
-- **Network Access Boundary**: The dashboard is intended for private LANs (RFC 1918), VPN meshes (Tailscale / WireGuard), or behind an authenticated reverse proxy (e.g. Traefik, Caddy, Authelia, Cloudflare Access). It must not be exposed directly to the public internet without network-level access controls.
-- **Origin & CSRF Defense**: Next.js middleware and API route guards validate `Origin` and `Referer` headers on all state-changing requests (`POST`, `PATCH`, `DELETE`, `PUT`). Requests originating from untrusted foreign websites (e.g. drive-by CSRF or DNS rebinding) are rejected with `403 Forbidden`.
+- **Sign-in**: Every page and API needs a session, except the sign-in page, `/api/health` and `/api/agent/update`. The password is `ADMIN_PASSWORD` (required, at least 12 characters; the server exits without it). After 10 wrong passwords, sign-in is closed for 15 minutes for everyone, because client addresses cannot be trusted without knowing the proxy. Existing sessions keep working. Wrong attempts appear in the activity log.
+- **Sessions**: A signed token in a cookie with `HttpOnly`, `SameSite=Strict`, and `Secure` when the browser uses HTTPS. It is valid for 30 days. Signing out deletes it from that browser only; changing `ADMIN_PASSWORD` or `ENCRYPTION_KEY` ends all sessions.
+- **Host Check (DNS rebinding)**: Every request, including `GET` and static files, must use a known host name: `localhost`, a loopback or private IP address, `*.local`, `*.home.arpa`, or a name in `TRUSTED_HOSTS`. A rebinding attack arrives under the attacker's domain and gets `403 Forbidden`. `X-Forwarded-Host` is ignored.
+- **Origin Check (CSRF)**: A request that changes data must have an `Origin` equal to the host and port it was sent to, or listed in `TRUSTED_HOSTS`, and `Content-Type: application/json`. Other machines and ports on the same LAN are refused.
+- **Public Addresses Only**: Private, loopback, link-local and CGNAT addresses are never written to DNS by a job, whether reported by an agent or by an IP mirror. An agent report without an address is refused.
+- **IP Mirrors (SSRF)**: Mirrors on private addresses are refused, also when their name resolves to one or they redirect to one. What a mirror answered is never shown. One gap remains: the name is resolved once for the check and again for the request, so a hostile DNS server could direct a single request elsewhere. Its answer would not be shown.
 - **Zero Client Token Exposure**: Plaintext provider credentials (such as Cloudflare API tokens) are never transmitted to browser clients after initial verification.
 - **Encrypted Credentials at Rest**: All API tokens and provider credentials stored in SQLite are encrypted using **AES-256-GCM**.
-- **Remote Agent Authentication**: Remote clients reporting IP changes are cryptographically authenticated via unique, revocable SHA-256 hashed bearer tokens. Unauthenticated push endpoints do not exist.
+- **Remote Agent Authentication**: Remote clients reporting IP changes are cryptographically authenticated via unique, revocable SHA-256 hashed bearer tokens. The endpoint does not use the login session.
 
 ---
 

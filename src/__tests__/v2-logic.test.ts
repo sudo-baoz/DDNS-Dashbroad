@@ -1,3 +1,4 @@
+import { createSession, SESSION_COOKIE } from '@/lib/session';
 import { describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
 import { agentStatus } from '@/lib/agent-status';
@@ -126,9 +127,10 @@ describe('old links', () => {
   it.each([
     ['/settings?tab=agents', '/agents'],
     ['/settings?tab=notifications', '/notifications'],
-    ['/login', '/'],
-  ])('%s goes to %s', (from, to) => {
-    const res = middleware(new NextRequest(`http://localhost:3000${from}`));
+    ['/setup', '/'],
+  ])('%s goes to %s', async (from, to) => {
+    const headers = { host: 'localhost:3000', cookie: `${SESSION_COOKIE}=${await createSession()}` };
+    const res = await middleware(new NextRequest(`http://localhost:3000${from}`, { headers }));
     expect(res.status).toBe(307);
     expect(new URL(res.headers.get('location')!, 'http://localhost:3000').pathname).toBe(to);
   });

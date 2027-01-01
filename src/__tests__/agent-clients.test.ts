@@ -135,13 +135,14 @@ describe.each(clients)('BUG-02: $name agent', ({ command, script }) => {
     expect(stderr).toContain('Request failed');
   });
 
-  it.concurrent('CL-15: IPv4 mode falls back to server-side detection when the mirrors fail', async () => {
-    const { code, request } = await run(
+  it.concurrent('CL-15: IPv4 mode reports nothing when the mirrors fail', async () => {
+    const { code, stderr, request } = await run(
       { body: response('NO_JOBS') },
       { IPV4_SERVICES: `${base}/x/html` }
     );
-    expect(code).toBe(0);
-    expect(request.body).toEqual({});
+    expect(code).toBe(1);
+    expect(stderr).toContain('IPv4');
+    expect(request).toBeUndefined();
   });
 
   it.concurrent('CL-15: IPv6 mode reports nothing when detection fails or yields IPv4', async () => {

@@ -40,7 +40,7 @@ docker compose exec pulsedns sqlite3 /app/data/pulsedns.db ".backup /app/data/be
 docker compose build          # or "docker compose pull" when using the published image
 docker compose stop pulsedns
 
-# 3. Write down the old ENCRYPTION_KEY, then set a new one in .env
+# 3. Write down the old ENCRYPTION_KEY, then set a new one in .env. Also set ADMIN_PASSWORD if it is missing
 openssl rand -hex 32
 
 # 4. Re-encrypt. Leave out "-e ..." if the key was missing or the example value

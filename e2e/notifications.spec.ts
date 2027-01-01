@@ -1,4 +1,4 @@
-import { expect, test, toast, WEBHOOK } from './support/instance';
+import { expect, test, toast, WEBHOOK, ORIGIN } from './support/instance';
 
 test('@critical NT-04/05/12: the webhook is checked, saved encrypted, and previewed', async ({ page, app }) => {
   await page.goto('/notifications');
@@ -23,8 +23,8 @@ test('@critical NT-04/05/12: the webhook is checked, saved encrypted, and previe
   await url.fill('https://evil.example/webhook');
   await expect(page.getByRole('alert').filter({ hasText: 'Not an authorized Discord endpoint.' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Send test message' })).toBeDisabled();
-  const direct = await app.request.post('/api/notifications/test', { data: { webhookUrl: 'https://evil.example/webhook' } });
-  expect(direct.ok()).toBe(false);
+  const direct = await app.request.post('/api/notifications/test', { headers: ORIGIN, data: { webhookUrl: 'https://evil.example/webhook' } });
+  expect(direct.status()).toBe(400);
   expect((await app.stub()).requests.filter((r) => r.service === 'discord')).toHaveLength(0);
 
   await url.fill(WEBHOOK);

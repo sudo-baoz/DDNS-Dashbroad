@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+import { SERVER_SECRETS } from './e2e/support/session';
 
 // The suite runs the production build on its own port and database, with every external service
 // replaced by test-support/stub-services.cjs. It never touches a running instance or real DNS.
@@ -60,7 +61,7 @@ export default defineConfig({
       env: {
         PORT: String(PORT),
         DATABASE_URL,
-        ENCRYPTION_KEY: '0123456789abcdef'.repeat(4),
+        ...SERVER_SECRETS,
         ENABLE_WORKER: 'true',
         STUB_URL: `http://127.0.0.1:${STUB_PORT}`,
         NODE_OPTIONS: '--require ./test-support/reroute-fetch.cjs',

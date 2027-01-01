@@ -1,4 +1,5 @@
 import { expect, Page, test as base } from '@playwright/test';
+import { signedIn } from '../support/session';
 import { NOW } from '../../test-support/fixed-clock.cjs';
 
 /** The three seeded instances started by playwright.demo.config.ts. */
@@ -38,6 +39,7 @@ export const overflow = (page: Page) => page.evaluate(() => document.documentEle
 /** Freezes the browser at the moment the data was made for, and fails on errors nobody expected. */
 export const test = base.extend<{ expectErrors: boolean; guard: void }>({
   expectErrors: [false, { option: true }],
+  storageState: async ({}, use) => use(await signedIn()),
   guard: [
     async ({ page, expectErrors }, use) => {
       const problems: string[] = [];

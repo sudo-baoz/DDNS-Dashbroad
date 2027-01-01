@@ -1,6 +1,6 @@
 import { expect, test, toast } from './support/instance';
 
-test('@critical the dashboard opens without a login, and an agent is added, reports and is revoked', async ({ page }) => {
+test('@critical the dashboard opens, and an agent is added, reports and is revoked', async ({ page }) => {
   const requested: string[] = [];
   page.on('request', (req) => requested.push(req.url()));
 

@@ -98,10 +98,13 @@ describe('BUG-01: agent reports keep IPv4 and IPv6 apart', () => {
     expect(await agent()).toMatchObject({ ...stored, lastReportedIp: ip });
   });
 
-  it('AG-09: an empty body falls back to the connection address, unwrapping IPv4-mapped IPv6', async () => {
-    await createAgent();
-    const { body } = await report({}, { 'x-forwarded-for': '::ffff:198.51.100.7, 10.0.0.1' });
-    expect(body.reported).toEqual({ ipv4: '198.51.100.7', ipv6: null });
+  it('an old private address already stored for an agent is not written to DNS', async () => {
+    const { v4 } = await dualStackJobs();
+    await prisma.remoteAgent.update({ where: { id: 'agent-1' }, data: { lastReportedIPv4: '127.0.0.1' } });
+    const results = await runDueDDNSJobs();
+    expect(results.find((r) => r.jobId === v4.id)).toMatchObject({ status: 'FAILED' });
+    expect(providerCalls('PATCH')).toHaveLength(0);
+    expect(await content('a')).toBe('192.0.2.1');
   });
 
   it.each([
@@ -112,6 +115,17 @@ describe('BUG-01: agent reports keep IPv4 and IPv6 apart', () => {
     [{ ipv4: '192.0.2.10', ipv6: 'garbage' }],
     [['192.0.2.10']],
     ['{broken'],
+    // No address: the connection's own address is never used instead
+    [{}],
+    [''],
+    [{ ip: '127.0.0.1' }],
+    [{ ipv4: '192.168.1.20' }],
+    [{ ipv4: '100.64.0.1' }],
+    [{ ipv4: '169.254.1.1' }],
+    [{ ipv6: 'fd00::1' }],
+    [{ ipv6: 'fe80::1' }],
+    [{ ip: '::ffff:10.0.0.1' }],
+    [{ ipv4: '192.0.2.10', ipv6: '::1' }],
   ])('AG-10: rejects %j without storing anything', async (body) => {
     await dualStackJobs();
     const res = await report(body, { 'x-forwarded-for': '198.51.100.7' });

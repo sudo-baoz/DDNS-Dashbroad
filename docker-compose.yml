@@ -17,8 +17,11 @@ services:
       - DATABASE_URL=file:/app/data/pulsedns.db
       # Required in .env; the server exits when it is missing, an example value or under 32 characters
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      # Required in .env; at least 12 characters
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
       - ENABLE_WORKER=true
       - DNS_RECONCILE_INTERVAL_MINUTES=${DNS_RECONCILE_INTERVAL_MINUTES:-30}
+      - TRUSTED_HOSTS=${TRUSTED_HOSTS:-}
       - TRUSTED_ORIGINS=${TRUSTED_ORIGINS:-}
     volumes:
       # Persistent SQLite database and WAL files

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { NextRequest } from 'next/server';
-import { isTrustedHost, validateStateChangeOrigin } from '../lib/security';
+import { isTrustedHost } from '../lib/security';
 import { hashToken, generateRandomToken, encryptText, decryptText } from '../lib/crypto';
 
 describe('Homelab Security & Origin Protection', () => {
@@ -30,55 +29,6 @@ describe('Homelab Security & Origin Protection', () => {
       expect(isTrustedHost('attacker.com')).toBe(false);
       expect(isTrustedHost('evil-site.org:443')).toBe(false);
       expect(isTrustedHost('8.8.8.8')).toBe(false);
-    });
-  });
-
-  describe('validateStateChangeOrigin (CSRF & DNS Rebinding Prevention)', () => {
-    it('should allow GET requests unconditionally', () => {
-      const req = new NextRequest('http://localhost:3000/api/dashboard/stats', {
-        method: 'GET',
-      });
-      const result = validateStateChangeOrigin(req);
-      expect(result.allowed).toBe(true);
-    });
-
-    it('should block cross-site Sec-Fetch-Site requests', () => {
-      const req = new NextRequest('http://localhost:3000/api/jobs', {
-        method: 'POST',
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          origin: 'https://malicious-website.com',
-          host: 'localhost:3000',
-        },
-      });
-      const result = validateStateChangeOrigin(req);
-      expect(result.allowed).toBe(false);
-      expect(result.errorResponse?.status).toBe(403);
-    });
-
-    it('should reject state-changing POST from untrusted origin', () => {
-      const req = new NextRequest('http://192.168.1.50:3000/api/jobs', {
-        method: 'POST',
-        headers: {
-          origin: 'https://evil-phishing.com',
-          host: '192.168.1.50:3000',
-        },
-      });
-      const result = validateStateChangeOrigin(req);
-      expect(result.allowed).toBe(false);
-      expect(result.errorResponse?.status).toBe(403);
-    });
-
-    it('should allow state-changing POST from same host or trusted LAN origin', () => {
-      const req = new NextRequest('http://192.168.1.50:3000/api/jobs', {
-        method: 'POST',
-        headers: {
-          origin: 'http://192.168.1.50:3000',
-          host: '192.168.1.50:3000',
-        },
-      });
-      const result = validateStateChangeOrigin(req);
-      expect(result.allowed).toBe(true);
     });
   });
 

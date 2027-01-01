@@ -1,11 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { validateStateChangeOrigin } from './lib/security';
+import { checkHost, checkStateChange } from './lib/security';
+import { isValidSession, SESSION_COOKIE } from './lib/session';
 
-export function middleware(req: NextRequest) {
+/** Reachable without signing in. Agents authenticate with their own token inside the route. */
+const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/health', '/api/agent/update', '/icon.svg', '/favicon.ico'];
+
+// No matcher: the host is checked for every request, including static files
+export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // 1. Backward-compatibility redirects: /login and /setup redirect to root dashboard
-  if (pathname === '/login' || pathname === '/setup') {
+  const refusedHost = checkHost(req);
+  if (refusedHost) return refusedHost;
+
+  if (pathname !== '/api/agent/update') {
+    const refusedChange = checkStateChange(req);
+    if (refusedChange) return refusedChange;
+  }
+
+  const isPublic = PUBLIC_PATHS.includes(pathname) || pathname.startsWith('/_next/');
+  if (!isPublic && !(await isValidSession(req.cookies.get(SESSION_COOKIE)?.value))) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json({ error: 'Sign in to continue.' }, { status: 401 });
+    }
+    const url = req.nextUrl.clone();
+    url.pathname = '/login';
+    url.search = '';
+    if (pathname !== '/') url.searchParams.set('next', pathname + req.nextUrl.search);
+    return NextResponse.redirect(url, 307);
+  }
+
+  // Backward compatibility: the old setup page
+  if (pathname === '/setup') {
     const url = req.nextUrl.clone();
     url.pathname = '/';
     return NextResponse.redirect(url, 307);
@@ -20,17 +45,5 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(url, 307);
   }
 
-  // 2. Validate Origin & CSRF for state-changing API requests (excluding remote agent reporting)
-  if (pathname.startsWith('/api/') && !pathname.startsWith('/api/agent/update')) {
-    const check = validateStateChangeOrigin(req);
-    if (!check.allowed && check.errorResponse) {
-      return check.errorResponse;
-    }
-  }
-
   return NextResponse.next();
 }
-
-export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
-};

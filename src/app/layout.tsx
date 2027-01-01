@@ -24,8 +24,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`dark ${GeistSans.variable} ${GeistMono.variable}`} suppressHydrationWarning>
       <head>
-        {/* The shell of every page needs this; ask for it together with the code, not after it */}
-        <link rel="preload" href="/api/dashboard/stats" as="fetch" crossOrigin="anonymous" />
         <script dangerouslySetInnerHTML={{ __html: applyPreferences }} />
       </head>
       <body>
