@@ -48,7 +48,8 @@ describe('a failing job', () => {
     for (let i = 0; i < runs; i++) {
       const job = await getJob();
       await executeDDNSJob(job.id);
-      seconds.push(Math.round(((await getJob()).nextExecutionAt!.getTime() - Date.now()) / 1000));
+      const { nextExecutionAt, lastExecutionAt } = await getJob();
+      seconds.push(Math.round((nextExecutionAt!.getTime() - lastExecutionAt!.getTime()) / 1000));
     }
     return seconds;
   };

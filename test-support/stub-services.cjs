@@ -108,6 +108,9 @@ function createStubServices() {
     });
   });
 
+  // Node closes idle connections after 5 s, which a busy test run can exceed between two requests
+  server.keepAliveTimeout = 60_000;
+
   return {
     state,
     reset,

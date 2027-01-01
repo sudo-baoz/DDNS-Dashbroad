@@ -11,6 +11,7 @@ export default defineConfig({
     setupFiles: ['./test-support/setup-db.ts'],
     // Migration and agent tests start real CLI processes, which take seconds on slow machines
     testTimeout: 60000,
+    hookTimeout: 60000,
   },
   resolve: {
     alias: {

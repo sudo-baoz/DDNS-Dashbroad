@@ -42,28 +42,33 @@ async function syncRecords(
   // Rejects unless every page was read, so a partial list never marks records as missing
   const remote = (await listRecords()).filter((r) => r.type === 'A' || r.type === 'AAAA');
 
-  for (const r of remote) {
-    const data = { name: r.name, type: r.type, content: r.content, proxied: !!r.proxied, ttl: r.ttl || 1 };
-    const id = `${zone.id}_${r.id}`;
-    await prisma.dnsRecord.upsert({
-      where: { id },
-      update: { ...data, reconcileError: null },
-      create: { ...data, id, providerId: zone.providerId, zoneId: zone.id, recordIdentifier: r.id, isManaged: false },
-    });
-  }
+  // In one transaction: SQLite writes block the process, and each separate one waits for the disk
+  await prisma.$transaction(
+    remote.map((r) => {
+      const data = { name: r.name, type: r.type, content: r.content, proxied: !!r.proxied, ttl: r.ttl || 1 };
+      const id = `${zone.id}_${r.id}`;
+      return prisma.dnsRecord.upsert({
+        where: { id },
+        update: { ...data, reconcileError: null },
+        create: { ...data, id, providerId: zone.providerId, zoneId: zone.id, recordIdentifier: r.id, isManaged: false },
+      });
+    })
+  );
 
   const found = new Set(remote.map((r) => r.id));
   const known = await prisma.dnsRecord.findMany({
     // A record created while the list was being read is not in it
     where: { zoneId: zone.id, reconcileError: null, createdAt: { lt: startedAt } },
   });
-  for (const record of known) {
-    if (found.has(record.recordIdentifier)) continue;
-    await prisma.dnsRecord.update({
-      where: { id: record.id },
-      // Due now: the next run of its job asks the provider again and sends the alert
-      data: { reconcileError: missingRecordError(record, 'not in the list of the zone'), nextReconcileAt: null },
-    });
-  }
+  const missing = known.filter((record) => !found.has(record.recordIdentifier));
+  await prisma.$transaction(
+    missing.map((record) =>
+      prisma.dnsRecord.update({
+        where: { id: record.id },
+        // Due now: the next run of its job asks the provider again and sends the alert
+        data: { reconcileError: missingRecordError(record, 'not in the list of the zone'), nextReconcileAt: null },
+      })
+    )
+  );
   return remote.length;
 }

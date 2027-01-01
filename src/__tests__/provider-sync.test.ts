@@ -103,6 +103,13 @@ describe('records deleted at Cloudflare', () => {
     expect(await prisma.dnsRecord.count()).toBe(1);
   });
 
+  it('copies a zone completely or not at all', async () => {
+    remote('first');
+    remote('unusable', { name: undefined });
+    expect((await sync()).status).toBe(502);
+    expect(await prisma.dnsRecord.count()).toBe(0);
+  });
+
   it('the job of a record marked by a sync still reports the failure once', async () => {
     await enableNotifications();
     await syncedRecord();

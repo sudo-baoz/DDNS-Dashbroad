@@ -82,7 +82,7 @@ PulseDNS communicates with official Cloudflare v4 REST API endpoints:
 Lists are read until `result_info.total_pages`. A list with an unreadable page is not used at all.
 
 ### Zone Sync
-A sync (**Sync** in the UI, or connecting a token) copies every zone and its A and AAAA records. Records that Cloudflare no longer lists are marked as missing, never deleted, and only after every page of their zone was read. The mark is removed when the record is back. One unreadable zone is reported and does not stop the others.
+A sync (**Sync** in the UI, or connecting a token) copies every zone and its A and AAAA records. Records that Cloudflare no longer lists are marked as missing, never deleted, and only after every page of their zone was read. The mark is removed when the record is back. The records of a zone are written in one transaction. One unreadable zone is reported and does not stop the others.
 
 PulseDNS stores one Cloudflare token. Connecting another one answers 409 until the request confirms the replacement (`"replace": true`).
 
