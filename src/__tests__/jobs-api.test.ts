@@ -174,6 +174,13 @@ describe('BUG-05: job writes are atomic', () => {
     expect(await isManaged('r')).toBe(true); // the record itself is still managed by PulseDNS
   });
 
+  it('six creates at the same time all succeed', async () => {
+    await createRecord('r');
+    const created = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => create({ name: `job ${n}`, recordId: 'r' })));
+    expect(created.map((c) => c.status)).toEqual([200, 200, 200, 200, 200, 200]);
+    expect(await prisma.ddnsJob.count()).toBe(6);
+  });
+
   it('concurrent creates and deletes leave no orphans', async () => {
     await createRecord('r');
     const created = await Promise.all([1, 2, 3].map((n) => create({ name: `job ${n}`, recordId: 'r' })));

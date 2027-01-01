@@ -11,6 +11,8 @@ fs.copyFileSync(path.join(dir, 'template.db'), file);
 process.env.DATABASE_URL = `file:${file}`;
 process.env.ENCRYPTION_KEY = '0123456789abcdef'.repeat(4);
 process.env.ENABLE_WORKER = 'false';
+// Like a small home server. With a thread per core, big machines hide SQLite lock contention
+process.env.TOKIO_WORKER_THREADS = '2';
 
 afterAll(async () => {
   const { default: prisma } = await import('../src/lib/prisma');

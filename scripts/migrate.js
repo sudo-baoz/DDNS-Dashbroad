@@ -6,6 +6,7 @@ const { PrismaClient } = require('@prisma/client');
 const { execSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { sqliteFile } = require('./datasource-url.cjs');
 
 async function migrate() {
   const dbUrl = process.env.DATABASE_URL || 'file:./prisma/pulsedns.db';
@@ -14,19 +15,7 @@ async function migrate() {
 
   // SQLite-specific safety checks and baselining
   if (dbUrl.startsWith('file:')) {
-    const rawPath = dbUrl.replace(/^file:/, '');
-    let resolvedPath = path.isAbsolute(rawPath)
-      ? rawPath
-      : path.resolve(process.cwd(), rawPath.startsWith('./') ? rawPath.slice(2) : rawPath);
-
-    // For relative paths only: if file doesn't exist at resolvedPath, check if it exists in prisma/ folder
-    if (!path.isAbsolute(rawPath) && !fs.existsSync(resolvedPath)) {
-      const altPath = path.resolve(process.cwd(), 'prisma', path.basename(rawPath));
-      if (fs.existsSync(altPath)) {
-        resolvedPath = altPath;
-      }
-    }
-
+    const resolvedPath = sqliteFile(dbUrl);
     effectiveDbUrl = `file:${resolvedPath}`;
 
     const dbDir = path.dirname(resolvedPath);
