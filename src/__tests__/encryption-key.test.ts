@@ -122,7 +122,7 @@ describe('scripts/reencrypt.js', () => {
     ['the built-in key, found without being named', DEFAULT_KEY, ''],
     ['the sample key, found without being named', SAMPLE_KEY, ''],
     ['the built-in key', DEFAULT_KEY, DEFAULT_KEY],
-    ['a short key', 'abc', 'abc'],
+    ['a short key', 'short-old-key', 'short-old-key'],
     ['a hex key', 'ab'.repeat(32), 'ab'.repeat(32)],
   ])('moves data from %s, and a second run changes nothing', async (_label, key, named) => {
     await seed(key);
@@ -134,22 +134,22 @@ describe('scripts/reencrypt.js', () => {
   });
 
   it('finishes a database that is already partly on the new key', async () => {
-    await seed('abc', NEW_KEY);
-    expect(run({ OLD_ENCRYPTION_KEY: 'abc' }).status).toBe(0);
+    await seed('short-old-key', NEW_KEY);
+    expect(run({ OLD_ENCRYPTION_KEY: 'short-old-key' }).status).toBe(0);
     await expectReadable();
   });
 
   it('writes nothing and fails when one value cannot be decrypted', async () => {
-    await seed('abc', 'another key');
+    await seed('short-old-key', 'another key');
     const before = await stored();
-    expect(run({ OLD_ENCRYPTION_KEY: 'abc' }).status).toBe(1);
+    expect(run({ OLD_ENCRYPTION_KEY: 'short-old-key' }).status).toBe(1);
     expect(await stored()).toEqual(before);
   });
 
   it('refuses an unsafe new key', async () => {
-    await seed('abc');
+    await seed('short-old-key');
     const before = await stored();
-    expect(run({ OLD_ENCRYPTION_KEY: 'abc', ENCRYPTION_KEY: 'k' }).status).toBe(1);
+    expect(run({ OLD_ENCRYPTION_KEY: 'short-old-key', ENCRYPTION_KEY: 'k' }).status).toBe(1);
     expect(await stored()).toEqual(before);
   });
 
