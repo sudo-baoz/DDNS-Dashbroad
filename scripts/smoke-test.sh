@@ -206,6 +206,18 @@ expect_agents '"lastReportedIPv4":"192.0.2.10"' "after recreating the container"
 docker stop "${CONTAINER_NAME}" >/dev/null 2>&1
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1
 
+# The image must refuse to run without a key, and contain a working re-encryption script
+if timeout 60 docker run --rm --name "${CONTAINER_NAME}" "${IMAGE_NAME}" >/tmp/pulsedns-no-key.log 2>&1 \
+  || ! grep -q "Not starting: ENCRYPTION_KEY is not set" /tmp/pulsedns-no-key.log; then
+  echo "ERROR: the container did not stop because of the missing ENCRYPTION_KEY"
+  cat /tmp/pulsedns-no-key.log
+  exit 1
+fi
+docker run --rm -v "${TEST_DATA_DIR_FRESH}:/app/data" \
+  -e ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+  "${IMAGE_NAME}" node scripts/reencrypt.js | grep "Done: 0 re-encrypted"
+echo ">>> A missing key is refused and the re-encryption script runs in the image"
+
 # ------------------------------------------------------------------------------
 # TEST 3: Upgrade Migration from Pre-Migration Database (with User & Session rows)
 # ------------------------------------------------------------------------------

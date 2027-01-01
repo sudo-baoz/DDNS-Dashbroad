@@ -15,6 +15,7 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - DATABASE_URL=file:/app/data/pulsedns.db
+      # Required in .env; the server exits when it is missing, an example value or under 32 characters
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       - ENABLE_WORKER=true
       - DNS_RECONCILE_INTERVAL_MINUTES=${DNS_RECONCILE_INTERVAL_MINUTES:-30}

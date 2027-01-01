@@ -11,7 +11,7 @@ This document describes the automated testing suites, testing principles, mock p
 | Unit, integration, migration, regression | `npm run test` | Vitest, real SQLite, real API route handlers, real Bash and Python agents |
 | End-to-end | `npm run test:e2e` | Playwright against the production build: every flow on desktop and mobile Chromium, core flows on Firefox, WebKit and mobile WebKit |
 | Interface | `npm run test:ui`, `test:responsive`, `test:a11y`, `test:visual:docker` | Read-only checks of layout, keyboard, accessibility and appearance; see [Interface Testing](docs/UI-TESTING.md) |
-| Container | `./scripts/smoke-test.sh <image> <port>` | Startup, scheduler, restart, recreation and schema upgrade |
+| Container | `./scripts/smoke-test.sh <image> <port>` | Startup, refused keys, scheduler, restart, recreation, re-encryption and schema upgrade |
 
 No suite contacts Cloudflare, Discord or public IP services. `test-support/stub-services.cjs` is an HTTP server that stands in for them, and `test-support/reroute-fetch.cjs` sends the app's outgoing requests to it. A passing run therefore shows that PulseDNS behaves correctly against that stand-in, not that the real services were reached.
 
@@ -36,6 +36,8 @@ Requires Python 3, Bash and curl on the `PATH`. Every test file gets its own mig
 | `v2-api.test.ts` | Analytics, zone sync, record refresh, filters, and that no response contains a secret |
 | `v2-logic.test.ts` | Health and agent status rules, privacy masking, CSV, time and address formatting, redirects |
 | `docs.test.ts` | Commands and settings named in the documentation exist |
+| `encryption-key.test.ts` | Refused keys, startup, and moving stored secrets to a new key |
+| `database-connection.test.ts` | One SQLite connection for every installation, WAL |
 | `ip-detector`, `crypto`, `cloudflare`, `notifications`, `homelab-security` | The underlying libraries |
 
 ---

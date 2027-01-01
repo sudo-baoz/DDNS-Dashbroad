@@ -23,6 +23,7 @@
     "verify": "npm run lint && npm run typecheck && npm test && npm run test:e2e && npm run test:ui && npm run test:responsive && npm run test:a11y",
     "db:migrate": "node scripts/migrate.js",
     "db:status": "node scripts/migrate.js status",
+    "db:reencrypt": "node scripts/reencrypt.js",
     "db:push": "prisma db push",
     "db:generate": "prisma generate"
   },

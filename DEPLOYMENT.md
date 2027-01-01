@@ -98,6 +98,8 @@ If running without Docker directly on an Ubuntu/Debian server:
 git clone https://github.com/your-repo/DDNS-Dashbroad.git /opt/pulsedns
 cd /opt/pulsedns
 npm ci
+cp .env.example .env
+sed -i "s/replace-with-64-char-hex-key-generate-via-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env
 npm run db:migrate
 npm run build
 ```
@@ -136,6 +138,8 @@ Back up before every upgrade. See [Database Upgrade & Rollback](docs/DATABASE-UP
 
 All persistent data (user accounts, session history, encrypted tokens, synced zones, DDNS jobs, execution logs) is contained in the SQLite database file:
 
+The database uses WAL: recent changes can be in `pulsedns.db-wal`, so copying only `pulsedns.db` while the server runs loses them. Use the command below.
+
 ### Backup Command
 ```bash
 # Online backup using sqlite3 CLI
@@ -146,5 +150,7 @@ sqlite3 /opt/pulsedns/data/pulsedns.db ".backup '/opt/pulsedns/backups/pulsedns_
 ```bash
 docker compose stop pulsedns
 cp /opt/pulsedns/backups/pulsedns_backup.db /opt/pulsedns/data/pulsedns.db
+# Changes of the replaced database; SQLite must not apply them to the restored one
+rm -f /opt/pulsedns/data/pulsedns.db-wal /opt/pulsedns/data/pulsedns.db-shm
 docker compose start pulsedns
 ```

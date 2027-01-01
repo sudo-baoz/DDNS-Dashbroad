@@ -1,15 +1,7 @@
 import crypto from 'node:crypto';
+import { deriveKey, requireEncryptionKey } from '../../scripts/encryption-key.cjs';
 
 const ALGORITHM = 'aes-256-gcm';
-
-function getEncryptionKey(): Buffer {
-  const envKey = process.env.ENCRYPTION_KEY || 'default-fallback-pulsedns-secret-key-32b';
-  // If hex 64 chars (32 bytes), parse hex; otherwise derive 32-byte key with SHA-256
-  if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
-    return Buffer.from(envKey, 'hex');
-  }
-  return crypto.createHash('sha256').update(envKey).digest();
-}
 
 export interface EncryptedData {
   encrypted: string; // hex
@@ -21,7 +13,7 @@ export interface EncryptedData {
  * Encrypt a plaintext string using AES-256-GCM.
  */
 export function encryptText(plainText: string): EncryptedData {
-  const key = getEncryptionKey();
+  const key = deriveKey(requireEncryptionKey());
   const iv = crypto.randomBytes(16);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
 
@@ -41,7 +33,7 @@ export function encryptText(plainText: string): EncryptedData {
  * Decrypt AES-256-GCM encrypted data.
  */
 export function decryptText(encrypted: string, iv: string, tag: string): string {
-  const key = getEncryptionKey();
+  const key = deriveKey(requireEncryptionKey());
   const decipher = crypto.createDecipheriv(ALGORITHM, key, Buffer.from(iv, 'hex'));
   decipher.setAuthTag(Buffer.from(tag, 'hex'));
 

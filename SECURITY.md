@@ -33,6 +33,7 @@ Ciphertext     128-bit IV      128-bit Tag
 
 - **Algorithm**: `aes-256-gcm`
 - **Key Derivation**: If a 64-character hex string is supplied in `ENCRYPTION_KEY`, it is loaded directly as a 256-bit key. Otherwise, SHA-256 key derivation is enforced.
+- **Unsafe Keys**: The server exits at startup when `ENCRYPTION_KEY` is missing, shorter than 32 characters, or one of the values published in the source code or documentation. To move stored secrets to a new key, see [Replace the encryption key](docs/DATABASE-UPGRADE.md#replace-the-encryption-key).
 - **Tampering Detection**: The Galois Counter Mode Authentication Tag (`tag`) guarantees integrity. Any alteration to the ciphertext or IV causes decryption to abort.
 
 ---

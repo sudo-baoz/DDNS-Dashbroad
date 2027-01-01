@@ -37,7 +37,7 @@ docker compose up -d --build
 
 Open [http://localhost:3000](http://localhost:3000) and choose **Start setup**. You need a Cloudflare API token with `Zone:Read` and `DNS:Edit`.
 
-The database is `./data/pulsedns.db`. Keep `ENCRYPTION_KEY`: without it, stored credentials cannot be read. A prebuilt image is at `ghcr.io/sudo-baoz/ddns-dashbroad`. More in [Docker deployment](docs/DOCKER-DEPLOYMENT.md).
+The database is `./data/pulsedns.db`. PulseDNS does not start without a real `ENCRYPTION_KEY`. Keep the key: without it, stored credentials cannot be read. Upgrading an installation that used the example key or none? [Replace the key](docs/DATABASE-UPGRADE.md#replace-the-encryption-key) first. A prebuilt image is at `ghcr.io/sudo-baoz/ddns-dashbroad`. More in [Docker deployment](docs/DOCKER-DEPLOYMENT.md).
 
 ## A look around
 
@@ -120,6 +120,7 @@ Requires Node.js 20 or newer.
 
 ```bash
 cp .env.example .env
+openssl rand -hex 32          # put the result in .env as ENCRYPTION_KEY
 npm ci
 npx prisma generate
 npm run db:migrate
