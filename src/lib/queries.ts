@@ -30,6 +30,8 @@ export async function api<T = any>(url: string, method = 'GET', body?: unknown):
   }
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(data?.error || data?.message || `The server answered with HTTP ${res.status}.`, res.status);
+  // The connection was lost halfway, or something in between answered with a page of its own
+  if (data === null) throw new ApiError('The answer of the server could not be read. Try again.', res.status);
   return data;
 }
 
