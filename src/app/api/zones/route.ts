@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { decryptText } from '@/lib/crypto';
-import { getProviderAdapter } from '@/lib/providers/factory';
+import { syncProvider } from '@/lib/provider-sync';
 import { logAudit } from '@/lib/audit';
 import { sanitizeLogMessage } from '@/lib/notifications';
 
@@ -68,58 +68,10 @@ export async function POST(req: NextRequest) {
         const credentials = JSON.parse(
           decryptText(provider.encryptedCredentials, provider.iv, provider.tag)
         );
-        const adapter = getProviderAdapter(provider.provider);
-        const zones = await adapter.listZones(credentials);
-
-        for (const z of zones) {
-          const zoneRecord = await prisma.dnsZone.upsert({
-            where: { id: `${provider.id}_${z.id}` },
-            update: {
-              name: z.name,
-              status: z.status,
-              paused: z.paused,
-            },
-            create: {
-              id: `${provider.id}_${z.id}`,
-              providerId: provider.id,
-              zoneIdentifier: z.id,
-              name: z.name,
-              status: z.status,
-              paused: z.paused,
-            },
-          });
-          totalSyncedZones++;
-
-          // Sync records for this zone
-          const records = await adapter.listRecords(credentials, z.id);
-          for (const r of records) {
-            if (r.type === 'A' || r.type === 'AAAA') {
-              await prisma.dnsRecord.upsert({
-                where: { id: `${zoneRecord.id}_${r.id}` },
-                update: {
-                  name: r.name,
-                  type: r.type,
-                  content: r.content,
-                  proxied: !!r.proxied,
-                  ttl: r.ttl || 1,
-                },
-                create: {
-                  id: `${zoneRecord.id}_${r.id}`,
-                  providerId: provider.id,
-                  zoneId: zoneRecord.id,
-                  recordIdentifier: r.id,
-                  name: r.name,
-                  type: r.type,
-                  content: r.content,
-                  proxied: !!r.proxied,
-                  ttl: r.ttl || 1,
-                  isManaged: false,
-                },
-              });
-              totalSyncedRecords++;
-            }
-          }
-        }
+        const result = await syncProvider(provider, credentials);
+        totalSyncedZones += result.zoneCount;
+        totalSyncedRecords += result.recordCount;
+        failures.push(...result.failures.map((f) => `${provider.name}: ${f}`));
       } catch (pErr: any) {
         failures.push(`${provider.name}: ${sanitizeLogMessage(pErr.message || 'Unknown error')}`);
       }

@@ -13,6 +13,7 @@ import {
 } from './ip-detector';
 import { ipVersionForRecordType } from './job-config';
 import { logAudit } from './audit';
+import { missingRecordError } from './provider-sync';
 import { notificationService, sanitizeLogMessage } from './notifications';
 
 // Executions touching the same DNS record run one after another. Held on globalThis because Next.js
@@ -32,6 +33,13 @@ async function withRecordLock<T>(recordId: string, run: () => Promise<T>): Promi
 }
 
 const RECONCILE_RETRY_MS = 5 * 60 * 1000;
+
+const MAX_RETRY_SECONDS = 60 * 60;
+
+/** Sooner than the regular interval at first, then twice as long after every failure in a row. */
+function retryDelayMs(intervalSeconds: number, failureCount: number): number {
+  return Math.min(Math.min(intervalSeconds, 60) * 2 ** (failureCount - 1), MAX_RETRY_SECONDS) * 1000;
+}
 
 function reconcileIntervalMs(): number {
   const minutes = Number(process.env.DNS_RECONCILE_INTERVAL_MINUTES);
@@ -167,12 +175,13 @@ async function reconcileRecord(
     const reason = sanitizeLogMessage(err.message || 'unknown provider error');
 
     if (err instanceof ProviderApiError && err.status === 404) {
-      const error = `DNS record ${record.name} no longer exists at the provider (${reason}). It is not recreated automatically.`;
+      const error = missingRecordError(record, reason);
       await prisma.dnsRecord.update({
         where: { id: record.id },
         data: { nextReconcileAt, reconcileError: error },
       });
-      if (!record.reconcileError) {
+      // A sync may have marked the record already, but it does not alert
+      if (!record.reconcileError || job.status !== 'FAILED') {
         await logAudit({
           action: 'DNS_DRIFT',
           severity: 'ERROR',
@@ -200,6 +209,7 @@ function notifyUpdateFailed(job: LoadedJob, errorMsg: string) {
     title: '❌ DNS Update Failed',
     description: `Failed DDNS update for ${job.record.name}`,
     domain: job.record.name,
+    recordId: job.recordId,
     jobId: job.id,
     jobName: job.name,
     recordType: job.record.type,
@@ -305,6 +315,7 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
         where: { id: job.id },
         data: {
           status: 'WAITING_FOR_IP',
+          failureCount: 0,
           lastExecutionAt: new Date(),
           nextExecutionAt: new Date(Date.now() + job.intervalSeconds * 1000),
           lastError: message,
@@ -358,6 +369,7 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
             where: { id: job.id },
             data: {
               status: recordError ? 'FAILED' : 'SUCCESS',
+              failureCount: 0,
               lastExecutionAt: new Date(),
               nextExecutionAt: new Date(Date.now() + job.intervalSeconds * 1000),
               lastError,
@@ -420,6 +432,7 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
         where: { id: job.id },
         data: {
           status: 'SUCCESS',
+          failureCount: 0,
           lastExecutionAt: now,
           nextExecutionAt: new Date(now.getTime() + job.intervalSeconds * 1000),
           lastError: null,
@@ -492,6 +505,7 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
         title: '🌐 Public IP Changed',
         description: `Public IP address changed for ${record.name}`,
         domain: record.name,
+        recordId: record.id,
         jobId: job.id,
         jobName: job.name,
         recordType: record.type,
@@ -508,6 +522,7 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
       title: '✅ DNS Update Succeeded',
       description: `Cloudflare DNS record updated to ${detectedIp}`,
       domain: record.name,
+      recordId: record.id,
       jobId: job.id,
       jobName: job.name,
       recordType: record.type,
@@ -535,14 +550,15 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
     // Persist failure state
     try {
       if (job) {
-        // Retry sooner than the regular interval, at most every 60 seconds
-        const nextRetry = new Date(Date.now() + Math.min(job.intervalSeconds, 60) * 1000);
+        const failureCount = job.failureCount + 1;
+        const nextRetry = new Date(Date.now() + retryDelayMs(job.intervalSeconds, failureCount));
 
         await prisma.$transaction([
           prisma.ddnsJob.update({
             where: { id: job.id },
             data: {
               status: 'FAILED',
+              failureCount,
               lastExecutionAt: new Date(),
               nextExecutionAt: nextRetry,
               lastError: errorMsg,
@@ -559,17 +575,20 @@ async function runJob(jobId: string, options: { force?: boolean }): Promise<JobE
           }),
         ]);
 
-        await logAudit({
-          action: 'DNS_UPDATE',
-          severity: 'ERROR',
-          description: `Failed DDNS update for job "${job.name}": ${errorMsg}`,
-          metadata: {
-            jobId: job.id,
-            error: errorMsg,
-          },
-        });
+        // Reported when the job starts to fail; every retry is still listed as an execution
+        if (job.status !== 'FAILED') {
+          await logAudit({
+            action: 'DNS_UPDATE',
+            severity: 'ERROR',
+            description: `Failed DDNS update for job "${job.name}": ${errorMsg}`,
+            metadata: {
+              jobId: job.id,
+              error: errorMsg,
+            },
+          });
 
-        notifyUpdateFailed(job, errorMsg);
+          notifyUpdateFailed(job, errorMsg);
+        }
 
         // Only a failed provider call says anything about the provider; IP detection can time out too
         if (providerCallFailed && isProviderConnectionError(errorMsg)) {

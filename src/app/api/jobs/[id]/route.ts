@@ -66,7 +66,14 @@ export async function PATCH(
 
       const job = await tx.ddnsJob.update({
         where: { id: params.id },
-        data: { name, enabled, intervalSeconds, ...targetData },
+        data: {
+          name,
+          enabled,
+          intervalSeconds,
+          ...targetData,
+          // The edit may be the fix: do not wait out a long retry delay
+          ...(currentJob.failureCount > 0 && { failureCount: 0, nextExecutionAt: null }),
+        },
       });
       return { job, currentJob };
     });
@@ -86,6 +93,7 @@ export async function PATCH(
         title: '⚙️ DDNS Job Status Changed',
         description: `DDNS Job "${job.name}" has been ${enabled ? 'enabled / resumed' : 'paused / disabled'}.`,
         domain: currentJob.record?.name,
+        recordId: job.recordId,
         jobId: job.id,
         jobName: job.name,
         metadata: {

@@ -2,10 +2,10 @@
 
 import React, { useId, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { api, useInvalidate, type Provider } from '@/lib/queries';
+import { api, ApiError, useInvalidate, type Provider } from '@/lib/queries';
 import { useSubmit } from '@/lib/use-submit';
 import { Button } from '../ui/button';
-import { Field, FormError, Input, PasswordInput } from '../ui/form';
+import { Checkbox, Field, FormError, Input, PasswordInput } from '../ui/form';
 import { Modal } from '../ui/overlay';
 import { useToast } from '../ui/toast';
 import { textLink } from '../ui/display';
@@ -14,6 +14,8 @@ import { textLink } from '../ui/display';
 export function useConnect(existing?: Provider, onDone?: () => void) {
   const [name, setName] = useState(existing?.name ?? 'My Cloudflare Account');
   const [apiToken, setToken] = useState('');
+  const [isReplacing, setReplacing] = useState(!!existing);
+  const [isConfirmed, setConfirmed] = useState(false);
   const { busy, error, submit, clear } = useSubmit();
   const invalidate = useInvalidate();
   const toast = useToast();
@@ -26,7 +28,12 @@ export function useConnect(existing?: Provider, onDone?: () => void) {
       onSubmit={(e) => {
         e.preventDefault();
         submit(async () => {
-          const data = await api('/api/providers/cloudflare/verify', 'POST', { apiToken, name });
+          const data = await api('/api/providers/cloudflare/verify', 'POST', { apiToken, name, replace: isReplacing && isConfirmed }).catch((err) => {
+            // Another tab connected an account after this form was opened
+            if (err instanceof ApiError && err.status === 409) setReplacing(true);
+            throw err;
+          });
+          if (data.failures.length) toast.error(`Some domains could not be read. ${data.failures.join('; ')}`);
           toast.success(`Cloudflare connected. Found ${data.zoneCount} domains and ${data.recordCount} records.`);
           setToken('');
           await invalidate('providers', 'zones', 'records');
@@ -50,6 +57,15 @@ export function useConnect(existing?: Provider, onDone?: () => void) {
       >
         {(p) => <PasswordInput {...p} required value={apiToken} onChange={(e) => { setToken(e.target.value); clear(); }} placeholder="Paste the token" />}
       </Field>
+      {isReplacing && (
+        <Checkbox
+          required
+          checked={isConfirmed}
+          onChange={(e) => setConfirmed(e.target.checked)}
+          label="Replace the saved token"
+          hint="The old token is overwritten and cannot be restored. Jobs of domains that the new token cannot edit will fail."
+        />
+      )}
       <p className="text-sm text-fg-2">The token is encrypted before it is stored and is never sent back to the browser.</p>
       <FormError>{error}</FormError>
     </form>

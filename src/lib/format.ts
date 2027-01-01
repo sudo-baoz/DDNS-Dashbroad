@@ -6,6 +6,14 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
 ];
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'always', style: 'narrow' });
 
+export const isTimezone = (value: string) => {
+  try {
+    return !!new Intl.DateTimeFormat('en-US', { timeZone: value });
+  } catch {
+    return false;
+  }
+};
+
 /** "5m ago", or "in 5m" for the future. */
 export function timeAgo(date: string | Date | number, now = Date.now()): string {
   const seconds = Math.round((new Date(date).getTime() - now) / 1000);

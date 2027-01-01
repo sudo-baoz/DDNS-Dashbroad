@@ -56,6 +56,25 @@ export class CloudflareAdapter implements DNSProviderAdapter {
     apiToken: string,
     options: RequestInit = {}
   ): Promise<T> {
+    return (await this.send<T>(endpoint, apiToken, options)).result;
+  }
+
+  /** Every page of a list. Rejects when any page fails, so the result is never partial. */
+  private async requestAll<T>(endpoint: string, apiToken: string, perPage: number): Promise<T[]> {
+    const all: T[] = [];
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const data = await this.send<T[]>(`${endpoint}?per_page=${perPage}&page=${page}`, apiToken);
+      all.push(...data.result);
+      pages = data.result_info?.total_pages ?? 1;
+    }
+    return all;
+  }
+
+  private async send<T>(
+    endpoint: string,
+    apiToken: string,
+    options: RequestInit = {}
+  ): Promise<CloudflareApiResponse<T>> {
     const url = `${CLOUDFLARE_API_BASE}${endpoint}`;
     const headers = { ...this.getHeaders(apiToken), ...options.headers };
 
@@ -87,7 +106,7 @@ export class CloudflareAdapter implements DNSProviderAdapter {
       throw new ProviderApiError(errorMsg, res.status);
     }
 
-    return data.result;
+    return data;
   }
 
   async testConnection(credentials: Record<string, any>): Promise<ConnectionTestResult> {
@@ -162,7 +181,7 @@ export class CloudflareAdapter implements DNSProviderAdapter {
       paused: boolean;
     }
 
-    const zones = await this.request<CFZone[]>('/zones?per_page=50', apiToken);
+    const zones = await this.requestAll<CFZone>('/zones', apiToken, 50);
     return zones.map((z) => ({
       id: z.id,
       name: z.name,
@@ -186,10 +205,7 @@ export class CloudflareAdapter implements DNSProviderAdapter {
       comment?: string;
     }
 
-    const records = await this.request<CFRecord[]>(
-      `/zones/${zoneId}/dns_records?per_page=100`,
-      apiToken
-    );
+    const records = await this.requestAll<CFRecord>(`/zones/${zoneId}/dns_records`, apiToken, 100);
 
     return records.map((r) => ({
       id: r.id,

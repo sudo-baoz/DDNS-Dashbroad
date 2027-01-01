@@ -1,6 +1,40 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { notificationService, maskWebhookUrl } from '@/lib/notifications';
+import { z } from 'zod';
 import { logAudit } from '@/lib/audit';
+import { isTimezone } from '@/lib/format';
+
+const flag = z.boolean('On/off settings must be true or false.').optional();
+const time = z.string('Quiet hours must be HH:MM.').regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Quiet hours must be HH:MM.').nullish();
+
+const settingsSchema = z.object(
+  {
+    enabled: flag,
+    webhookUrl: z.string('The webhook URL must be text.').nullish(),
+    removeWebhook: flag,
+    botName: z.string('Bot name must be text.').trim().min(1, 'Bot name is required.').max(80, 'Bot name cannot be longer than 80 characters.').optional(),
+    avatarUrl: z.url({ protocol: /^https?$/, error: 'Avatar URL must be a web address.' }).max(2048, 'Avatar URL is too long.').nullish(),
+    minSeverity: z.enum(['INFO', 'WARN', 'ERROR'], 'Minimum severity must be INFO, WARN or ERROR.').optional(),
+    cooldownSeconds: z.number('Cooldown must be 0 to 86400 seconds.').int('Cooldown must be a whole number of seconds.').min(0, 'Cooldown must be 0 to 86400 seconds.').max(86400, 'Cooldown must be 0 to 86400 seconds.').optional(),
+    errorThreshold: z.number('Error threshold must be 1 to 100.').int('Error threshold must be a whole number.').min(1, 'Error threshold must be 1 to 100.').max(100, 'Error threshold must be 1 to 100.').optional(),
+    includeIpAddresses: flag,
+    timezone: z.string('Unknown timezone.').refine(isTimezone, 'Unknown timezone.').optional(),
+    quietHoursEnabled: flag,
+    quietHoursStart: time,
+    quietHoursEnd: time,
+    periodicSummaryEnabled: flag,
+    periodicSummarySchedule: z.enum(['daily', 'weekly'], 'The digest schedule must be daily or weekly.').optional(),
+    notifyIpChange: flag,
+    notifyDnsSuccess: flag,
+    notifyDnsFailure: flag,
+    notifyConnectionLost: flag,
+    notifyConnectionRecovered: flag,
+    notifyJobStatus: flag,
+    notifyAgentStatus: flag,
+    notifySystemStartup: flag,
+  },
+  'Request body must be a JSON object.'
+);
 
 export async function GET() {
   try {
@@ -52,9 +86,12 @@ export async function GET() {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const body = await req.json();
+    const parsed = settingsSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues.map((i) => i.message).join(' ') }, { status: 400 });
+    }
 
-    const updated = await notificationService.updateSettings(body);
+    const updated = await notificationService.updateSettings(parsed.data);
     const { maskedWebhookUrl, isConfigured } = await notificationService.getSettings();
 
     await logAudit({

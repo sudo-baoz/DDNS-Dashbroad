@@ -7,7 +7,7 @@ import {
 } from './types';
 import { validateDiscordWebhookUrl, maskWebhookUrl, sanitizeLogMessage } from './ssrf';
 import { buildDiscordEmbed, buildTestWebhookPayload, buildWebhookPayload } from './embed-builder';
-import { evaluateAntiSpam, isProviderDown } from './anti-spam';
+import { evaluateAntiSpam, eventSubject, isProviderDown } from './anti-spam';
 import { enqueueNotification } from './queue';
 import { discordClient } from './discord-client';
 
@@ -174,13 +174,9 @@ export class NotificationService {
     try {
       const { settings, isConfigured } = await this.getSettings();
 
-      if (!settings.enabled || !isConfigured) {
-        return false;
-      }
-
-      // Evaluate anti-spam rules
+      // Evaluate anti-spam rules. Runs when notifications are off too, to keep track of outages
       const decision = await evaluateAntiSpam(event, {
-        enabled: settings.enabled,
+        enabled: settings.enabled && isConfigured,
         minSeverity: settings.minSeverity,
         cooldownSeconds: settings.cooldownSeconds,
         errorThreshold: settings.errorThreshold,
@@ -226,6 +222,7 @@ export class NotificationService {
         title: embed.title,
         description: embed.description || event.description,
         domain: event.domain,
+        subject: eventSubject(event),
         payload,
         idempotencyKey: event.idempotencyKey,
       });

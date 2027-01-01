@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import prisma from '@/lib/prisma';
 import { decryptText } from '@/lib/crypto';
 import { getProviderAdapter } from '@/lib/providers/factory';
@@ -16,6 +17,47 @@ function contentError(type: string, content: unknown): string | null {
   if (typeof content === 'string' && getIpVersion(content) === required) return null;
   return `${type} records need a valid ${required} address.`;
 }
+
+const ttl = z
+  .number('TTL must be a whole number of seconds.')
+  .int('TTL must be a whole number of seconds.')
+  .refine((s) => s === 1 || (s >= 30 && s <= 86400), 'TTL must be 1 (automatic) or between 30 and 86400 seconds.');
+const proxied = z.boolean('Proxied must be true or false.');
+const isManaged = z.boolean('Managed must be true or false.');
+const content = z.string('The address must be text.').trim().min(1, 'An address is required.');
+const bodyError = 'Request body must be a JSON object.';
+
+const createSchema = z.object(
+  {
+    zoneId: z.string('Zone is required.').min(1, 'Zone is required.'),
+    name: z
+      .string('Record name is required.')
+      .trim()
+      .min(1, 'Record name is required.')
+      .max(253, 'Record name is too long.')
+      .regex(/^\S+$/, 'Record name cannot contain spaces.'),
+    type: z.string('Record type must be A or AAAA.').toUpperCase().pipe(z.enum(['A', 'AAAA'], 'Record type must be A or AAAA.')),
+    content,
+    proxied: proxied.default(false),
+    ttl: ttl.default(1),
+    isManaged: isManaged.default(true),
+  },
+  bodyError
+);
+
+const updateSchema = z.object(
+  {
+    id: z.string('Record ID is required.').min(1, 'Record ID is required.'),
+    content: content.optional(),
+    proxied: proxied.optional(),
+    ttl: ttl.optional(),
+    isManaged: isManaged.optional(),
+  },
+  bodyError
+);
+
+const invalidBody = (error: z.ZodError) =>
+  NextResponse.json({ error: error.issues.map((i) => i.message).join(' ') }, { status: 400 });
 
 export async function GET(req: NextRequest) {
 
@@ -78,17 +120,11 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
 
   try {
-    const body = await req.json();
-    const { zoneId, name, type, content, proxied = false, ttl = 1, isManaged = true } = body;
+    const parsed = createSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return invalidBody(parsed.error);
+    const { zoneId, name, type, content, proxied, ttl, isManaged } = parsed.data;
 
-    if (!zoneId || !name || !type || !content) {
-      return NextResponse.json(
-        { error: 'Zone, record name, type (A or AAAA), and target IP content are required.' },
-        { status: 400 }
-      );
-    }
-
-    const invalid = contentError(String(type).toUpperCase(), content);
+    const invalid = contentError(type, content);
     if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
 
     const zone = await prisma.dnsZone.findUnique({
@@ -107,9 +143,9 @@ export async function POST(req: NextRequest) {
 
     // Create record on Cloudflare
     const createdRecord = await adapter.createRecord(credentials, zone.zoneIdentifier, {
-      name: name.trim(),
-      type: type.toUpperCase() as 'A' | 'AAAA',
-      content: content.trim(),
+      name,
+      type,
+      content,
       proxied,
       ttl,
     });
@@ -127,7 +163,7 @@ export async function POST(req: NextRequest) {
         proxied: !!createdRecord.proxied,
         ttl: createdRecord.ttl || 1,
         isManaged,
-        lastDetectedIp: content.trim(),
+        lastDetectedIp: content,
       },
       include: {
         zone: true,
@@ -154,12 +190,10 @@ export async function POST(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
 
   try {
-    const body = await req.json();
-    const { id, isManaged, proxied, ttl, content } = body;
-
-    if (!id) {
-      return NextResponse.json({ error: 'Record ID is required.' }, { status: 400 });
-    }
+    const parsed = updateSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return invalidBody(parsed.error);
+    const { id, ...updateData } = parsed.data;
+    const { proxied, ttl, content } = updateData;
 
     const record = await prisma.dnsRecord.findUnique({
       where: { id },
@@ -173,14 +207,8 @@ export async function PATCH(req: NextRequest) {
     const invalid = content ? contentError(record.type, content) : null;
     if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
 
-    const updateData: any = {};
-    if (typeof isManaged === 'boolean') updateData.isManaged = isManaged;
-    if (typeof proxied === 'boolean') updateData.proxied = proxied;
-    if (typeof ttl === 'number') updateData.ttl = ttl;
-    if (content) updateData.content = content.trim();
-
     // If updating remote DNS properties (content, proxied, ttl), sync with Cloudflare
-    if (content || typeof proxied === 'boolean' || typeof ttl === 'number') {
+    if (content !== undefined || proxied !== undefined || ttl !== undefined) {
       const credentials = JSON.parse(
         decryptText(record.provider.encryptedCredentials, record.provider.iv, record.provider.tag)
       );
@@ -191,9 +219,9 @@ export async function PATCH(req: NextRequest) {
         record.zone.zoneIdentifier,
         record.recordIdentifier,
         {
-          content: content ? content.trim() : record.content,
-          proxied: proxied !== undefined ? proxied : record.proxied,
-          ttl: ttl !== undefined ? ttl : record.ttl,
+          content: content ?? record.content,
+          proxied: proxied ?? record.proxied,
+          ttl: ttl ?? record.ttl,
         }
       );
     }

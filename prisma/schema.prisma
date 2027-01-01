@@ -89,6 +89,7 @@ model DdnsJob {
   lastExecutionAt  DateTime?
   nextExecutionAt  DateTime?
   lastError        String?
+  failureCount     Int             @default(0) // Failures in a row; sets the retry delay
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
   record           DnsRecord       @relation(fields: [recordId], references: [id], onDelete: Cascade)
@@ -106,6 +107,9 @@ model DdnsExecution {
   durationMs  Int      @default(0)
   executedAt  DateTime @default(now())
   job         DdnsJob  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, executedAt])
+  @@index([executedAt])
 }
 
 model IpHistory {
@@ -116,6 +120,9 @@ model IpHistory {
   source    String    // "SERVER_IP", "REMOTE_AGENT", "MANUAL"
   changedAt DateTime  @default(now())
   record    DnsRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  @@index([recordId, changedAt])
+  @@index([changedAt])
 }
 
 model AuditLog {
@@ -125,6 +132,8 @@ model AuditLog {
   description String
   metadata    String?  // JSON string
   createdAt   DateTime @default(now())
+
+  @@index([createdAt])
 }
 
 model ApplicationSettings {

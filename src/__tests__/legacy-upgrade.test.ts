@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /** Upgrades a database that the previous release created with its own migrations. */
 
-const NEW_MIGRATION = '20261225000000_agent_dual_stack_and_reconcile';
+// The previous release ended before this migration; later ones are left out as well
+const FIRST_NEW_MIGRATION = '20261225000000_agent_dual_stack_and_reconcile';
 let dir: string;
 let url: string;
 let db: PrismaClient;
@@ -46,7 +47,7 @@ beforeAll(async () => {
   const oldPrisma = path.join(dir, 'prisma');
   fs.cpSync('prisma/migrations', path.join(oldPrisma, 'migrations'), {
     recursive: true,
-    filter: (src) => !src.includes(NEW_MIGRATION),
+    filter: (src) => !(path.basename(src) >= FIRST_NEW_MIGRATION && /^\d{14}_/.test(path.basename(src))),
   });
   fs.copyFileSync('prisma/schema.prisma', path.join(oldPrisma, 'schema.prisma'));
   execFileSync(

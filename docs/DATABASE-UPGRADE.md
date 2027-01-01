@@ -2,6 +2,12 @@
 
 Migrations run automatically when the Docker container starts. Without Docker, run `npm run db:migrate`. Never use `prisma migrate reset` or `prisma db push` on a database you want to keep.
 
+## Migration `20270101000000_retry_backoff_and_log_indexes`
+
+Adds `DdnsJob.failureCount` (0 for existing jobs) and time indexes on `DdnsExecution`, `IpHistory` and `AuditLog`. No existing value is changed.
+
+**Old log rows are deleted at the first start after this upgrade.** Executions, activity entries and IP history older than 90 days are removed, and Analytics can then show no more than that. To keep them longer, set `LOG_RETENTION_DAYS` in `.env` before you upgrade, and back up the database first.
+
 ## Migration `20261225000000_agent_dual_stack_and_reconcile`
 
 It only adds nullable columns; no table is rebuilt and no row is removed.

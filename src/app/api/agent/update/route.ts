@@ -161,6 +161,7 @@ export async function POST(req: NextRequest) {
         description: `Remote agent "${agent.name}" reported an updated IP address.`,
         previousIp: join(changes.map((c) => c.previous)),
         newIp: join(changes.map((c) => c.current)),
+        agentId: agent.id,
         metadata: {
           agentName: agent.name,
           agentId: agent.id,

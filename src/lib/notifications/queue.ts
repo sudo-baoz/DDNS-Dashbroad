@@ -8,6 +8,8 @@ export interface EnqueueOptions {
   title: string;
   description: string;
   domain?: string;
+  /** What the event is about; part of the default idempotency key. */
+  subject?: string;
   payload: DiscordWebhookPayload;
   idempotencyKey?: string;
   maxAttempts?: number;
@@ -27,7 +29,7 @@ export async function enqueueNotification(options: EnqueueOptions) {
   const payloadJson = JSON.stringify(options.payload);
   const idempotencyKey =
     options.idempotencyKey ||
-    generateIdempotencyKey(options.eventType, options.domain || 'global', 2);
+    generateIdempotencyKey(options.eventType, options.subject || options.domain || 'global', 2);
 
   try {
     const existing = await prisma.notificationDelivery.findUnique({

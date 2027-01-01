@@ -75,9 +75,16 @@ No modifications to the core DDNS engine, database models, or scheduler are requ
 
 PulseDNS communicates with official Cloudflare v4 REST API endpoints:
 - **Token Verification**: `GET https://api.cloudflare.com/client/v4/user/tokens/verify`
-- **Zone Enumeration**: `GET https://api.cloudflare.com/client/v4/zones?per_page=50`
-- **Record Listing**: `GET https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records`
+- **Zone Enumeration**: `GET https://api.cloudflare.com/client/v4/zones?per_page=50&page={n}`
+- **Record Listing**: `GET https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?per_page=100&page={n}`
 - **Record Update**: `PATCH https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{record_id}`
+
+Lists are read until `result_info.total_pages`. A list with an unreadable page is not used at all.
+
+### Zone Sync
+A sync (**Sync** in the UI, or connecting a token) copies every zone and its A and AAAA records. Records that Cloudflare no longer lists are marked as missing, never deleted, and only after every page of their zone was read. The mark is removed when the record is back. One unreadable zone is reported and does not stop the others.
+
+PulseDNS stores one Cloudflare token. Connecting another one answers 409 until the request confirms the replacement (`"replace": true`).
 
 ### Properties Preservation
 When updating DNS records, Cloudflare's `PATCH` endpoint is utilized with targeted fields. Existing properties such as `proxied` (orange cloud vs gray cloud), `ttl`, and comments are strictly preserved unless explicitly edited by the user.
@@ -105,6 +112,10 @@ The DDNS execution loop follows strict idempotency and change-detection rules:
    - `DdnsExecution` record is written with latency measurement in milliseconds.
    - `IpHistory` gets a row, and `PUBLIC_IP_CHANGED` is sent, only when the public IP differs from the last one detected. Forced updates and drift repairs with an unchanged IP are recorded as executions only.
    - Next execution timestamp is updated based on configured interval.
+8. **Failure**:
+   - The next attempt comes after 60 seconds (or the job's interval, if shorter), then twice as long after every further failure, up to one hour. `DdnsJob.failureCount` holds the count; a success, an edit of the job or a new provider token resets it.
+   - The activity log entry and the notification are written when a job starts to fail, not for each retry. Every attempt is stored as an execution.
+   - Manual runs and agent reports do not wait for the delay.
 
 ### DNS Reconciliation
 
@@ -122,6 +133,10 @@ Reading the provider API instead of public DNS matters for proxied records, whos
 ### Record Ownership (`isManaged`)
 
 `isManaged` means PulseDNS may correct the record during reconciliation. Creating a job sets it. Deleting a job does not clear it, because a record can be managed without a job or have several. Switching a record to unmanaged stops drift repair but not its jobs; pause or delete those to stop updates entirely.
+
+### Notification Filters
+
+The state of the provider (reachable or down) is recorded before any filter is applied, also while notifications are off. Cooldown and the outbox's idempotency key use the agent, then the record, then the domain of an event, so two agents, or the A and AAAA records of one name, never silence each other.
 
 ### Notification Delivery
 
@@ -145,6 +160,7 @@ PulseDNS utilizes Next.js server instrumentation (`src/instrumentation.ts`):
 - When the Node.js server bootstraps, `register()` initializes `startDDNSScheduler()`.
 - The worker executes independently of user browser sessions.
 - An in-memory timer polls due jobs every 10 seconds.
+- Executions, audit entries and IP history older than `LOG_RETENTION_DAYS` (default 90) are deleted at startup and once a day. The newest IP change of each record is kept.
 - A heartbeat timestamp is written to `ApplicationSettings` every 15 seconds, enabling the UI to accurately reflect worker health (`ACTIVE` vs `IDLE`).
 - Graceful shutdown handles `SIGINT` and `SIGTERM` signals to terminate ongoing operations safely.
 

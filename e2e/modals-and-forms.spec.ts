@@ -20,6 +20,24 @@ test.describe('Without a provider', () => {
     await expect(page.getByRole('heading', { name: /Cloudflare DNS/ })).toContainText('Connected');
   });
 
+  test('a second token replaces the first only after it is confirmed', async ({ page, app }) => {
+    await page.goto('/integrations');
+    await page.getByRole('button', { name: 'Connect account' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Connect Cloudflare' });
+    await dialog.getByLabel('Cloudflare API token').fill('cf-test-token-2');
+    await app.connect(); // another tab is faster
+    const connect = dialog.getByRole('button', { name: 'Verify and connect' });
+    await connect.click();
+    await expect(dialog.getByRole('alert')).toContainText('"E2E" is already connected');
+
+    await connect.click(); // the browser asks for the checkbox
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('checkbox', { name: /Replace the saved token/ }).check();
+    await connect.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText('My Cloudflare Account')).toBeVisible();
+  });
+
   test('UX-18: setup can be completed from start to finish', async ({ page, app }) => {
     test.setTimeout(60_000);
     await page.goto('/');

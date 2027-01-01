@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import prisma from '@/lib/prisma';
 import { decryptText } from '@/lib/crypto';
+import { missingRecordError } from '@/lib/provider-sync';
 import { getProviderAdapter } from '@/lib/providers/factory';
+import { ProviderApiError } from '@/lib/providers/types';
 import { logAudit } from '@/lib/audit';
 
 const bodySchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(200) });
@@ -38,10 +40,17 @@ export async function POST(req: NextRequest) {
           content: remote.content,
           proxied: remote.proxied ?? record.proxied,
           ttl: remote.ttl ?? record.ttl,
+          reconcileError: null,
         },
       });
       results.push({ id: record.id, name: record.name, ok: true });
     } catch (err: any) {
+      if (err instanceof ProviderApiError && err.status === 404 && !record.reconcileError) {
+        await prisma.dnsRecord.update({
+          where: { id: record.id },
+          data: { reconcileError: missingRecordError(record, err.message), nextReconcileAt: null },
+        });
+      }
       results.push({ id: record.id, name: record.name, ok: false, error: err.message || 'Refresh failed.' });
     }
   }

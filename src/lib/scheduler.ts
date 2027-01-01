@@ -1,5 +1,6 @@
 import prisma from './prisma';
 import { runDueDDNSJobs } from './ddns-engine';
+import { pruneOldLogs } from './log-retention';
 import {
   startNotificationWorker,
   stopNotificationWorker,
@@ -9,6 +10,7 @@ import {
 let schedulerInterval: NodeJS.Timeout | null = null;
 let heartbeatInterval: NodeJS.Timeout | null = null;
 let digestInterval: NodeJS.Timeout | null = null;
+let pruneInterval: NodeJS.Timeout | null = null;
 let isRunning = false;
 
 /**
@@ -92,11 +94,17 @@ export function startDDNSScheduler() {
   // Check periodic digest every 15 minutes
   digestInterval = setInterval(() => notificationService.generatePeriodicDigest(), 15 * 60 * 1000);
 
+  // Remove old log rows now and once a day
+  const prune = () => pruneOldLogs().catch((err) => console.error('[PulseDNS] Could not remove old log rows:', err));
+  prune();
+  pruneInterval = setInterval(prune, 24 * 60 * 60 * 1000);
+
   const cleanup = () => {
     console.log('[PulseDNS] Gracefully stopping background workers...');
     if (schedulerInterval) clearInterval(schedulerInterval);
     if (heartbeatInterval) clearInterval(heartbeatInterval);
     if (digestInterval) clearInterval(digestInterval);
+    if (pruneInterval) clearInterval(pruneInterval);
     stopNotificationWorker();
     isRunning = false;
   };
@@ -112,6 +120,7 @@ export function stopDDNSScheduler() {
   if (schedulerInterval) clearInterval(schedulerInterval);
   if (heartbeatInterval) clearInterval(heartbeatInterval);
   if (digestInterval) clearInterval(digestInterval);
+  if (pruneInterval) clearInterval(pruneInterval);
   stopNotificationWorker();
   isRunning = false;
 }

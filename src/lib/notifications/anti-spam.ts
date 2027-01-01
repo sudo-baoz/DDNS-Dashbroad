@@ -64,93 +64,11 @@ export function isWithinQuietHours(
   }
 }
 
-/**
- * Evaluates whether an event should be delivered based on:
- * 1. Event type toggles
- * 2. Severity threshold
- * 3. Quiet hours
- * 4. Cooldown window
- * 5. Provider outage / recovery state machine
- */
-export async function evaluateAntiSpam(
+/** Follow the provider's state. Null for other events; otherwise whether this event changed it. */
+async function trackProviderState(
   event: NotificationEvent,
-  settings: {
-    enabled: boolean;
-    minSeverity: string;
-    cooldownSeconds: number;
-    errorThreshold: number;
-    quietHoursEnabled: boolean;
-    quietHoursStart?: string | null;
-    quietHoursEnd?: string | null;
-    timezone: string;
-    notifyIpChange: boolean;
-    notifyDnsSuccess: boolean;
-    notifyDnsFailure: boolean;
-    notifyConnectionLost: boolean;
-    notifyConnectionRecovered: boolean;
-    notifyJobStatus: boolean;
-    notifyAgentStatus: boolean;
-    notifySystemStartup: boolean;
-  }
-): Promise<AntiSpamDecision> {
-  if (!settings.enabled) {
-    return { shouldSend: false, reason: 'Notifications are disabled.' };
-  }
-
-  // 1. Check Event Type Specific Toggles
-  switch (event.type) {
-    case 'PUBLIC_IP_CHANGED':
-      if (!settings.notifyIpChange) return { shouldSend: false, reason: 'IP change notifications are disabled.' };
-      break;
-    case 'DNS_UPDATE_SUCCESS':
-      if (!settings.notifyDnsSuccess) return { shouldSend: false, reason: 'DNS update success notifications are disabled.' };
-      break;
-    case 'DNS_UPDATE_FAILED':
-      if (!settings.notifyDnsFailure) return { shouldSend: false, reason: 'DNS update failure notifications are disabled.' };
-      break;
-    case 'PROVIDER_CONNECTION_LOST':
-      if (!settings.notifyConnectionLost) return { shouldSend: false, reason: 'Connection lost notifications are disabled.' };
-      break;
-    case 'PROVIDER_CONNECTION_RECOVERED':
-      if (!settings.notifyConnectionRecovered) return { shouldSend: false, reason: 'Connection recovery notifications are disabled.' };
-      break;
-    case 'JOB_STATUS_CHANGED':
-      if (!settings.notifyJobStatus) return { shouldSend: false, reason: 'Job status notifications are disabled.' };
-      break;
-    case 'AGENT_STATUS_CHANGED':
-      if (!settings.notifyAgentStatus) return { shouldSend: false, reason: 'Agent status notifications are disabled.' };
-      break;
-    case 'SYSTEM_STARTUP':
-      if (!settings.notifySystemStartup) return { shouldSend: false, reason: 'System startup notifications are disabled.' };
-      break;
-  }
-
-  // 2. Check Severity Threshold
-  const eventLevel = SEVERITY_LEVELS[event.severity] || 1;
-  const minLevel = SEVERITY_LEVELS[settings.minSeverity as NotificationSeverity] || 1;
-  if (eventLevel < minLevel) {
-    return {
-      shouldSend: false,
-      reason: `Event severity ${event.severity} is below minimum threshold ${settings.minSeverity}.`,
-    };
-  }
-
-  // 3. Quiet Hours Check
-  if (settings.quietHoursEnabled) {
-    const inQuietHours = isWithinQuietHours(
-      settings.quietHoursStart,
-      settings.quietHoursEnd,
-      settings.timezone
-    );
-    if (inQuietHours && event.severity !== 'ERROR') {
-      return {
-        shouldSend: false,
-        reason: 'Suppressed during configured quiet hours.',
-      };
-    }
-  }
-
-  // 4. Provider Connection Lost / Recovered State Machine
+  errorThreshold: number
+): Promise<AntiSpamDecision | null> {
   if (event.type === 'PROVIDER_CONNECTION_LOST') {
     const stateKey = providerStateKey(event.provider);
     const currentState = await prisma.notificationState.findUnique({
@@ -160,7 +78,7 @@ export async function evaluateAntiSpam(
     const failureCount = (currentState?.failureCount || 0) + 1;
     const isCurrentlyDown = currentState?.state === 'DOWN';
 
-    if (failureCount < settings.errorThreshold) {
+    if (failureCount < errorThreshold) {
       await prisma.notificationState.upsert({
         where: { key: stateKey },
         update: { failureCount },
@@ -173,7 +91,7 @@ export async function evaluateAntiSpam(
       });
       return {
         shouldSend: false,
-        reason: `Failure count (${failureCount}) is below error threshold (${settings.errorThreshold}).`,
+        reason: `Failure count (${failureCount}) is below error threshold (${errorThreshold}).`,
       };
     }
 
@@ -255,8 +173,108 @@ export async function evaluateAntiSpam(
     return { shouldSend: true, outageDurationSeconds };
   }
 
+  return null;
+}
+
+/** What an event is about. Events about different things never silence each other. */
+export function eventSubject(event: NotificationEvent): string {
+  return event.agentId || event.recordId || event.domain || event.jobId || 'global';
+}
+
+/**
+ * Evaluates whether an event should be delivered based on:
+ * 1. Event type toggles
+ * 2. Severity threshold
+ * 3. Quiet hours
+ * 4. Cooldown window
+ * 5. Provider outage / recovery state machine, which is updated even when nothing is sent
+ */
+export async function evaluateAntiSpam(
+  event: NotificationEvent,
+  settings: {
+    enabled: boolean;
+    minSeverity: string;
+    cooldownSeconds: number;
+    errorThreshold: number;
+    quietHoursEnabled: boolean;
+    quietHoursStart?: string | null;
+    quietHoursEnd?: string | null;
+    timezone: string;
+    notifyIpChange: boolean;
+    notifyDnsSuccess: boolean;
+    notifyDnsFailure: boolean;
+    notifyConnectionLost: boolean;
+    notifyConnectionRecovered: boolean;
+    notifyJobStatus: boolean;
+    notifyAgentStatus: boolean;
+    notifySystemStartup: boolean;
+  }
+): Promise<AntiSpamDecision> {
+  // Before any filter: an unrecorded recovery would leave the provider "down" for good
+  const providerChange = await trackProviderState(event, settings.errorThreshold);
+
+  if (!settings.enabled) {
+    return { shouldSend: false, reason: 'Notifications are disabled.' };
+  }
+
+  // 1. Check Event Type Specific Toggles
+  switch (event.type) {
+    case 'PUBLIC_IP_CHANGED':
+      if (!settings.notifyIpChange) return { shouldSend: false, reason: 'IP change notifications are disabled.' };
+      break;
+    case 'DNS_UPDATE_SUCCESS':
+      if (!settings.notifyDnsSuccess) return { shouldSend: false, reason: 'DNS update success notifications are disabled.' };
+      break;
+    case 'DNS_UPDATE_FAILED':
+      if (!settings.notifyDnsFailure) return { shouldSend: false, reason: 'DNS update failure notifications are disabled.' };
+      break;
+    case 'PROVIDER_CONNECTION_LOST':
+      if (!settings.notifyConnectionLost) return { shouldSend: false, reason: 'Connection lost notifications are disabled.' };
+      break;
+    case 'PROVIDER_CONNECTION_RECOVERED':
+      if (!settings.notifyConnectionRecovered) return { shouldSend: false, reason: 'Connection recovery notifications are disabled.' };
+      break;
+    case 'JOB_STATUS_CHANGED':
+      if (!settings.notifyJobStatus) return { shouldSend: false, reason: 'Job status notifications are disabled.' };
+      break;
+    case 'AGENT_STATUS_CHANGED':
+      if (!settings.notifyAgentStatus) return { shouldSend: false, reason: 'Agent status notifications are disabled.' };
+      break;
+    case 'SYSTEM_STARTUP':
+      if (!settings.notifySystemStartup) return { shouldSend: false, reason: 'System startup notifications are disabled.' };
+      break;
+  }
+
+  // 2. Check Severity Threshold
+  const eventLevel = SEVERITY_LEVELS[event.severity] || 1;
+  const minLevel = SEVERITY_LEVELS[settings.minSeverity as NotificationSeverity] || 1;
+  if (eventLevel < minLevel) {
+    return {
+      shouldSend: false,
+      reason: `Event severity ${event.severity} is below minimum threshold ${settings.minSeverity}.`,
+    };
+  }
+
+  // 3. Quiet Hours Check
+  if (settings.quietHoursEnabled) {
+    const inQuietHours = isWithinQuietHours(
+      settings.quietHoursStart,
+      settings.quietHoursEnd,
+      settings.timezone
+    );
+    if (inQuietHours && event.severity !== 'ERROR') {
+      return {
+        shouldSend: false,
+        reason: 'Suppressed during configured quiet hours.',
+      };
+    }
+  }
+
+  // 4. Provider messages are sent only when the state changed
+  if (providerChange) return providerChange;
+
   // 5. General Event Cooldown & Deduplication
-  const dedupKey = `event:${event.type}:${event.domain || event.jobId || 'global'}`;
+  const dedupKey = `event:${event.type}:${eventSubject(event)}`;
   const cooldownWindowMs = settings.cooldownSeconds * 1000;
   const existingState = await prisma.notificationState.findUnique({
     where: { key: dedupKey },

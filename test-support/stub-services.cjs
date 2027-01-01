@@ -14,10 +14,13 @@ function createStubServices() {
     Object.assign(state, {
       ipv4: '192.0.2.10', // null makes the mirrors fail
       ipv6: '2001:db8::10',
+      zones: [ZONE],
       records: {},
       cloudflare: null, // null = normal, 'hang' = never answer, or { status, code, message }
       failOnly: null, // restrict the Cloudflare failure to one HTTP method
       failId: null, // or to one record
+      failZone: null, // or to one zone
+      failPage: null, // answer 500 for this page of any list
       delayMs: 0, // answer Cloudflare requests this much later
       discord: null, // null = 204, or { status, headers, body }
       requests: [],
@@ -28,12 +31,23 @@ function createStubServices() {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
     res.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body));
   };
-  const ok = (res, result) => send(res, 200, { success: true, errors: [], messages: [], result });
+  const ok = (res, result, extra) => send(res, 200, { success: true, errors: [], messages: [], result, ...extra });
   const cfError = (res, status, code, message) =>
     send(res, status, { success: false, errors: [{ code, message }], messages: [], result: null });
 
+  // Same limits as Cloudflare: 20 zones or 100 records a page unless asked, never more than 50 zones
+  function list(res, query, all, defaultSize, maxSize) {
+    const page = Number(query.get('page') || 1);
+    const per_page = Math.min(Number(query.get('per_page') || defaultSize), maxSize);
+    if (page === state.failPage) return cfError(res, 500, 1000, 'page failed');
+    const result = all.slice((page - 1) * per_page, page * per_page);
+    const total_pages = Math.ceil(all.length / per_page);
+    return ok(res, result, { result_info: { page, per_page, count: result.length, total_count: all.length, total_pages } });
+  }
+
   function cloudflare(req, res, path, body) {
-    if (state.cloudflare && (!state.failOnly || state.failOnly === req.method) && (!state.failId || path.endsWith(`/${state.failId}`))) {
+    const query = new URL(req.url, 'http://stub').searchParams;
+    if (state.cloudflare && (!state.failOnly || state.failOnly === req.method) && (!state.failId || path.endsWith(`/${state.failId}`)) && (!state.failZone || path.includes(`/${state.failZone}/`))) {
       if (state.cloudflare === 'hang') return;
       const { status, code, message } = state.cloudflare;
       return cfError(res, status, code, message);
@@ -42,17 +56,17 @@ function createStubServices() {
       return cfError(res, 400, 6003, 'Invalid request headers');
     }
     if (path === '/user/tokens/verify') return ok(res, { id: 'token-1', status: 'active' });
-    if (path === '/zones') return ok(res, [ZONE]);
+    if (path === '/zones') return list(res, query, state.zones, 20, 50);
 
     const match = path.match(/^\/zones\/([^/]+)\/dns_records(?:\/([^/]+))?$/);
-    if (!match || match[1] !== ZONE.id) return cfError(res, 404, 7003, 'Could not route to zone');
+    if (!match || !state.zones.some((z) => z.id === match[1])) return cfError(res, 404, 7003, 'Could not route to zone');
     const id = match[2];
     if (!id && req.method === 'POST') {
-      const created = { id: `cf-${randomUUID()}`, zone_id: ZONE.id, ...body };
+      const created = { id: `cf-${randomUUID()}`, zone_id: match[1], ...body };
       state.records[created.id] = created;
       return ok(res, created);
     }
-    if (!id) return ok(res, Object.values(state.records));
+    if (!id) return list(res, query, Object.values(state.records).filter((r) => (r.zone_id ?? ZONE.id) === match[1]), 100, 5000);
     const record = state.records[id];
     if (!record) return cfError(res, 404, 81044, 'Record does not exist.');
     if (req.method === 'DELETE') {

@@ -3,12 +3,13 @@ import prisma from '@/lib/prisma';
 import { CloudflareAdapter } from '@/lib/providers/cloudflare';
 import { encryptText } from '@/lib/crypto';
 import { logAudit } from '@/lib/audit';
+import { syncProvider } from '@/lib/provider-sync';
 
 export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { apiToken, name = 'Cloudflare Account' } = body;
+    const { apiToken, name = 'Cloudflare Account', replace } = body;
 
     if (!apiToken || typeof apiToken !== 'string' || apiToken.trim().length === 0) {
       return NextResponse.json(
@@ -17,8 +18,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const adapter = new CloudflareAdapter();
-    const testResult = await adapter.testConnection({ apiToken });
+    const existing = await prisma.providerIntegration.findFirst({ where: { provider: 'cloudflare' } });
+    if (existing && replace !== true) {
+      return NextResponse.json(
+        {
+          error: `The Cloudflare account "${existing.name}" is already connected. Confirm that this token replaces its token.`,
+          code: 'PROVIDER_EXISTS',
+        },
+        { status: 409 }
+      );
+    }
+
+    const credentials = { apiToken: apiToken.trim() };
+    const testResult = await new CloudflareAdapter().testConnection(credentials);
 
     if (!testResult.success) {
       return NextResponse.json(
@@ -28,111 +40,38 @@ export async function POST(req: NextRequest) {
     }
 
     // Encrypt credentials at rest
-    const { encrypted, iv, tag } = encryptText(JSON.stringify({ apiToken: apiToken.trim() }));
-
-    // Find existing or create new
-    let provider = await prisma.providerIntegration.findFirst({
-      where: { provider: 'cloudflare' },
+    const { encrypted, iv, tag } = encryptText(JSON.stringify(credentials));
+    const data = {
+      name: name.trim(),
+      encryptedCredentials: encrypted,
+      iv,
+      tag,
+      status: 'CONNECTED',
+      statusMessage: testResult.message,
+      lastVerifiedAt: new Date(),
+    };
+    const provider = existing
+      ? await prisma.providerIntegration.update({ where: { id: existing.id }, data })
+      : await prisma.providerIntegration.create({ data: { ...data, provider: 'cloudflare' } });
+    // The new token may be the fix: do not wait out long retry delays
+    await prisma.ddnsJob.updateMany({
+      where: { record: { providerId: provider.id }, failureCount: { gt: 0 } },
+      data: { failureCount: 0, nextExecutionAt: null },
     });
 
-    if (provider) {
-      provider = await prisma.providerIntegration.update({
-        where: { id: provider.id },
-        data: {
-          name: name.trim(),
-          encryptedCredentials: encrypted,
-          iv,
-          tag,
-          status: 'CONNECTED',
-          statusMessage: testResult.message,
-          lastVerifiedAt: new Date(),
-        },
-      });
-    } else {
-      provider = await prisma.providerIntegration.create({
-        data: {
-          provider: 'cloudflare',
-          name: name.trim(),
-          encryptedCredentials: encrypted,
-          iv,
-          tag,
-          status: 'CONNECTED',
-          statusMessage: testResult.message,
-          lastVerifiedAt: new Date(),
-        },
-      });
-    }
-
     // Automatically sync zones and DNS records
-    const zones = await adapter.listZones({ apiToken: apiToken.trim() });
-    let totalRecordsSynced = 0;
-
-    for (const z of zones) {
-      const zoneRecord = await prisma.dnsZone.upsert({
-        where: {
-          id: `${provider.id}_${z.id}`,
-        },
-        update: {
-          name: z.name,
-          status: z.status,
-          paused: z.paused,
-        },
-        create: {
-          id: `${provider.id}_${z.id}`,
-          providerId: provider.id,
-          zoneIdentifier: z.id,
-          name: z.name,
-          status: z.status,
-          paused: z.paused,
-        },
-      });
-
-      // Fetch records for this zone
-      try {
-        const records = await adapter.listRecords({ apiToken: apiToken.trim() }, z.id);
-        for (const r of records) {
-          // Only sync A and AAAA records for DDNS management
-          if (r.type === 'A' || r.type === 'AAAA') {
-            await prisma.dnsRecord.upsert({
-              where: {
-                id: `${zoneRecord.id}_${r.id}`,
-              },
-              update: {
-                name: r.name,
-                type: r.type,
-                content: r.content,
-                proxied: !!r.proxied,
-                ttl: r.ttl || 1,
-              },
-              create: {
-                id: `${zoneRecord.id}_${r.id}`,
-                providerId: provider.id,
-                zoneId: zoneRecord.id,
-                recordIdentifier: r.id,
-                name: r.name,
-                type: r.type,
-                content: r.content,
-                proxied: !!r.proxied,
-                ttl: r.ttl || 1,
-                isManaged: false,
-              },
-            });
-            totalRecordsSynced++;
-          }
-        }
-      } catch (recErr) {
-        console.warn(`Could not sync records for zone ${z.name}:`, recErr);
-      }
-    }
+    const { zoneCount, recordCount, failures } = await syncProvider(provider, credentials);
 
     await logAudit({
       action: 'PROVIDER_CONNECT',
-      severity: 'SUCCESS',
-      description: `Successfully connected Cloudflare account with ${zones.length} zones and ${totalRecordsSynced} records.`,
+      severity: failures.length ? 'WARN' : 'SUCCESS',
+      description:
+        `${existing ? 'Replaced the token of' : 'Successfully connected'} Cloudflare account with ${zoneCount} zones and ${recordCount} records.` +
+        (failures.length ? ` Could not read ${failures.join('; ')}` : ''),
       metadata: {
         providerId: provider.id,
-        zoneCount: zones.length,
-        recordCount: totalRecordsSynced,
+        zoneCount,
+        recordCount,
       },
     });
 
@@ -146,8 +85,9 @@ export async function POST(req: NextRequest) {
         status: provider.status,
         lastVerifiedAt: provider.lastVerifiedAt,
       },
-      zoneCount: zones.length,
-      recordCount: totalRecordsSynced,
+      zoneCount,
+      recordCount,
+      failures,
     });
   } catch (err: any) {
     return NextResponse.json(

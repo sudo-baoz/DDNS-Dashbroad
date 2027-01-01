@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import prisma from '@/lib/prisma';
 import { logAudit } from '@/lib/audit';
+import { isTimezone } from '@/lib/format';
 import { isWorkerAlive } from '@/lib/health';
 import { isPrivateIp } from '@/lib/ip-ranges';
 import pkg from '../../../../package.json';
@@ -42,13 +43,6 @@ export async function GET(req: NextRequest) {
   });
 }
 
-const isTimezone = (value: string) => {
-  try {
-    return !!new Intl.DateTimeFormat('en-US', { timeZone: value });
-  } catch {
-    return false;
-  }
-};
 const isLocalHost = (host: string) => host === 'localhost' || isPrivateIp(host.replace(/^\[|\]$/g, ''));
 const mirrorList = (family: string) =>
   z.string().refine(

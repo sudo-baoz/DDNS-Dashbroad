@@ -82,6 +82,8 @@ export interface NotificationEvent {
   title: string;
   description: string;
   domain?: string;
+  recordId?: string;
+  agentId?: string;
   jobId?: string;
   jobName?: string;
   recordType?: string;

@@ -6,7 +6,11 @@ import type { Analytics } from './analytics';
 import type { HealthIssue, HealthStatus } from './health';
 import type { AgentStatus } from './agent-status';
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 /** JSON request to our own API. Rejects with the server's message on any non-2xx answer. */
 export async function api<T = any>(url: string, method = 'GET', body?: unknown): Promise<T> {
@@ -25,7 +29,7 @@ export async function api<T = any>(url: string, method = 'GET', body?: unknown):
     window.location.assign(`/login?next=${encodeURIComponent(pathname + search)}`);
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(data?.error || data?.message || `The server answered with HTTP ${res.status}.`);
+  if (!res.ok) throw new ApiError(data?.error || data?.message || `The server answered with HTTP ${res.status}.`, res.status);
   return data;
 }
 

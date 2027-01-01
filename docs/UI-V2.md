@@ -11,7 +11,7 @@ What the pages show, and the rules behind the states they report. For colors, ty
 | DNS records | `/records` | Search, filter, sort, create, edit, delete and bulk actions |
 | DDNS jobs | `/jobs` | Create, edit, pause, run and delete jobs; run history |
 | Remote agents | `/agents` | Agent status, last addresses, setup commands, revoke |
-| Analytics | `/analytics` | Runs, success rate, run time and failures over a period; CSV export |
+| Analytics | `/analytics` | Runs, success rate, run time and failures over a period, as far back as `LOG_RETENTION_DAYS` (90 by default); CSV export |
 | Activity & logs | `/activity` | Audit log as table, timeline or compact list; CSV export |
 | Notifications | `/notifications` | Discord webhook, events, limits, message preview, delivery history |
 | Integrations | `/integrations` | Connect, test, replace and disconnect Cloudflare |
